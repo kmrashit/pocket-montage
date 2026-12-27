@@ -67,13 +67,12 @@
     "taesd": "./models/img/taesd.safetensors",
     "samplingMethod": "lcm",
     "scheduler": "lcm",
-    "stylePrefix": "cozy animated children's storybook illustration, soft natural daylight, warm muted pastel palette, gentle painterly brush texture, clean sharp details, peaceful atmosphere, shallow depth of field",
-    "negativePrompt": "front view, facing camera, visible face, eyes, pupils, snout, nose, mouth, smiling face, close-up face, portrait, looking at viewer, weird eyes, asymmetrical eyes, cross-eyed, creepy, uncanny valley, deformed, ugly, scary, horror, gore, dark, neon, oversaturated, text, watermark, signature, blurry, extra limbs, human, toddler, child face, two animals",
     "width": 512,
     "height": 512,
     "steps": 4,
     "cfgScale": 1.5,
-    "threads": 4,
+    "threads": 2,
+    "cpuAffinity": "6,7",
     "seedBase": 42,
     "candidates": 1
   },
@@ -148,6 +147,13 @@
       "bgmVolume": 0.18,
       "saturation": 0.86,
       "contrast": 1.08
+    },
+    "newyear": {
+      "bgm": "./assets/bgm/newyear.mp3",
+      "bgmVolume": 0.2,
+      "saturation": 0.94,
+      "contrast": 1.07,
+      "brightness": 0.02
     }
   },
   "runtime": {

@@ -22,3 +22,7 @@ assets/sfx/*.mp3
 local/
 stories/
 
+# Secrets (Telegram bot token, chat ID)
+.env
+.env.*
+

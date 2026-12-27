@@ -1,0 +1,10 @@
+{
+  "views": {
+    "back": "rear back view from behind, hood up",
+    "top": "top-down overhead view, rounded hood from above",
+    "side_hoodie": "side profile silhouette, oversized raised hood",
+    "over_shoulder": "over-the-shoulder rear view, raised hood"
+  },
+  "autoViewCycle": ["back", "side_hoodie", "top", "over_shoulder"],
+  "faceHiddenNegative": "front view, facing camera, visible face, eyes, pupils, snout, nose, mouth, close-up face, portrait, looking at viewer"
+}

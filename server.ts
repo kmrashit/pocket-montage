@@ -1,5 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
 import { basename, extname, join, resolve } from "path";
+import { loadAutoStorySeeds, loadImagePrompts, loadPromptDefaults, loadViewPrompts, type CameraView } from "./prompts.ts";
 
 const PORT = Number(process.env.PM_PORT ?? 3456);
 const HOST = process.env.PM_HOST ?? "0.0.0.0";
@@ -9,51 +10,6 @@ const DEFAULT_CAST_PATH = join(ROOT, "characters", "cast.json");
 const UI_PATH = join(ROOT, "ui", "index.html");
 const CONFIG_PATH = process.env.PM_CONFIG ?? join(ROOT, "config.json");
 const SLUG_RE = /^[a-z0-9][a-z0-9-_]*$/;
-
-type CameraView = "back" | "top" | "side_hoodie" | "over_shoulder" | "scenic";
-
-const FACE_HIDDEN_VIEWS: Record<Exclude<CameraView, "scenic">, string> = {
-  back: "rear back view from behind, hood up",
-  top: "top-down overhead view, rounded hood from above",
-  side_hoodie: "side profile silhouette, oversized raised hood",
-  over_shoulder: "over-the-shoulder rear view, raised hood",
-};
-
-const AUTO_VIEW_CYCLE: Array<Exclude<CameraView, "scenic">> = ["back", "side_hoodie", "top", "over_shoulder"];
-const FACE_HIDDEN_NEG = "front view, facing camera, visible face, eyes, pupils, snout, nose, mouth, close-up face, portrait, looking at viewer";
-
-const AUTO_STORY_SEEDS = [
-  {
-    title: "The Lost Paper Lantern",
-    theme: "peaceful",
-    idea: "Follows {name} walking along a misty dusk forest path to return a glowing paper lantern to its hilltop tree, learning that small acts of kindness warm the whole woods.",
-  },
-  {
-    title: "Footsteps in the Morning Clover",
-    theme: "forest",
-    idea: "{name} follows tiny glowing dewdrop tracks through sunlit clover hills to discover a shy melody hiding inside a hollow oak, learning patience turns quiet moments into wonder.",
-  },
-  {
-    title: "The Rainy Day Umbrella",
-    theme: "bedtime",
-    idea: "During a gentle silver rain, {name} shares a cozy leaf umbrella along mossy stepping stones and discovers that sharing makes even rainy evenings feel bright.",
-  },
-  {
-    title: "Chasing the Golden Cloud",
-    theme: "adventure",
-    idea: "{name} climbs a winding meadow trail beneath drifting golden clouds to reach a quiet wooden bridge, learning that curiosity is best paired with gentle courage.",
-  },
-  {
-    title: "The Quiet Starry Hill",
-    theme: "bedtime",
-    idea: "As twilight settles over pine trees, {name} gathers fallen pinecones to build a tiny path home under the stars and learns to welcome calm rest after a busy day.",
-  },
-  {
-    title: "Bridge of Autumn Leaves",
-    theme: "motivation",
-    idea: "When a breeze scatters the stepping leaves across a shallow creek, {name} patiently places them back one by one, discovering that steady effort solves tricky problems.",
-  },
-];
 
 interface CastMember {
   id: string;
@@ -76,8 +32,9 @@ interface ActiveJob {
   slug: string;
   kind: "render" | "regen-scene";
   pid: number;
-  status: "running" | "done" | "error" | "stopped";
+  status: "running" | "paused" | "done" | "error" | "stopped";
   stage: string;
+  pauseRequested?: boolean;
   progressPct: number;
   message: string;
   startedAtMs: number;
@@ -323,6 +280,8 @@ function syncJobState(): Omit<ActiveJob, "proc"> | null {
   if (!activeJob) return null;
   if (activeJob.status === "running") {
     if (activeJob.kind === "render") {
+      const pauseFlag = join(STORIES_DIR, activeJob.slug, ".pause");
+      activeJob.pauseRequested = existsSync(pauseFlag);
       const st = readJson<{ stage?: string; progressPct?: number; message?: string }>(
         join(STORIES_DIR, activeJob.slug, "state.json"),
       );
@@ -334,6 +293,7 @@ function syncJobState(): Omit<ActiveJob, "proc"> | null {
       activeJob.child = getActiveChild(activeJob.pid);
     } else {
       // regen-scene spawns sd-cli directly — never overwrite from stale state.json
+      activeJob.pauseRequested = false;
       activeJob.child = getProcStats(activeJob.pid);
     }
   }
@@ -574,6 +534,7 @@ function createStoryScaffold(opts: {
   writeFileSync(join(dir, "cast.json"), JSON.stringify({ characters: storyCast }, null, 2) + "\n");
 
   const lead = chosenChar?.id ?? Object.keys(allCast)[0];
+  const defaults = loadPromptDefaults();
   writeFileSync(
     join(dir, "storyboard.json"),
     JSON.stringify(
@@ -583,21 +544,21 @@ function createStoryScaffold(opts: {
         fps: opts.fps,
         theme: opts.theme,
         attributes: {
-          art_style: "cozy animated storybook illustration, soft daylight",
-          palette: "warm cream, sage green, soft gold",
-          setting: "peaceful sunlit woodland meadow",
-          outfit: chosenChar?.visual_lock ?? "ginger fox kit, forest-green hoodie up, tan pack",
+          art_style: defaults.attributes.art_style,
+          palette: defaults.attributes.palette,
+          setting: defaults.attributes.setting,
+          outfit: chosenChar?.visual_lock ?? defaults.attributes.outfit,
         },
         scenes: [
           {
             id: 1,
-            speaker: "narrator_f",
+            speaker: defaults.starterScene.speaker,
             ...(lead ? { characters: [lead] } : {}),
-            view: "back",
-            narration: "Once upon a time, a cozy new adventure began along the quiet forest trail.",
-            visual_prompt: "cozy sunlit forest path lined with soft moss and gentle morning mist",
-            motion: "zoom_in",
-            duration_sec: 4,
+            view: defaults.starterScene.view,
+            narration: defaults.starterScene.narration,
+            visual_prompt: defaults.starterScene.visual_prompt,
+            motion: defaults.starterScene.motion,
+            duration_sec: defaults.starterScene.duration_sec,
           },
         ],
       },
@@ -628,6 +589,9 @@ function launchRenderJob(slug: string, body: {
   if (body.regenImages) args.push("--regen-images");
   if (body.theme) args.push("--theme", body.theme);
 
+  const pauseFile = join(STORIES_DIR, slug, ".pause");
+  if (existsSync(pauseFile)) rmSync(pauseFile, { force: true });
+
   storyLogs.set(slug, [`$ ${args.join(" ")}`]);
   const proc = Bun.spawn(args, { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
   activeJob = {
@@ -636,6 +600,7 @@ function launchRenderJob(slug: string, body: {
     pid: proc.pid,
     status: "running",
     stage: "preflight",
+    pauseRequested: false,
     progressPct: 0,
     message: "Launching render.ts...",
     startedAtMs: Date.now(),
@@ -646,10 +611,22 @@ function launchRenderJob(slug: string, body: {
   pipeLines(proc.stderr, slug);
   proc.exited.then((code) => {
     if (!activeJob || activeJob.pid !== proc.pid) return;
+    const st = readJson<{ status?: string; stage?: string; progressPct?: number; message?: string }>(
+      join(STORIES_DIR, slug, "state.json"),
+    );
     if (activeJob.status === "running") {
-      activeJob.status = code === 0 ? "done" : "error";
-      activeJob.progressPct = code === 0 ? 100 : activeJob.progressPct;
-      activeJob.message = code === 0 ? "Finished" : `Exited with code ${code}`;
+      if (code === 0 && st?.status === "paused") {
+        activeJob.status = "paused";
+        activeJob.stage = "paused";
+        activeJob.pauseRequested = false;
+        activeJob.progressPct = typeof st.progressPct === "number" ? st.progressPct : activeJob.progressPct;
+        activeJob.message = st.message ?? "Paused — click Continue to resume";
+      } else {
+        activeJob.status = code === 0 ? "done" : "error";
+        activeJob.pauseRequested = false;
+        activeJob.progressPct = code === 0 ? 100 : activeJob.progressPct;
+        activeJob.message = code === 0 ? "Finished" : `Exited with code ${code}`;
+      }
     }
     activeJob.child = null;
     activeJob.proc = undefined;
@@ -732,7 +709,7 @@ const server = Bun.serve({
         name,
         species: body.species?.trim() || "woodland animal",
         visual_lock: body.visual_lock.trim(),
-        negative_prompt: body.negative_prompt?.trim() || FACE_HIDDEN_NEG,
+        negative_prompt: body.negative_prompt?.trim() || loadViewPrompts().faceHiddenNegative,
         seed_base: Number.isInteger(body.seed_base) ? Number(body.seed_base) : 7600 + Object.keys(characters).length * 100,
         tone: body.tone?.trim() || "warm, cozy, friendly",
         catchphrase: body.catchphrase?.trim() || "",
@@ -779,7 +756,12 @@ const server = Bun.serve({
       const pickedChar =
         (body.characterId && allCast.find((c) => c.id.toLowerCase() === body.characterId!.toLowerCase())) ||
         allCast[Math.floor(Math.random() * allCast.length)];
-      const seed = AUTO_STORY_SEEDS[Math.floor(Math.random() * AUTO_STORY_SEEDS.length)]!;
+      const seeds = loadAutoStorySeeds();
+      const seed = seeds[Math.floor(Math.random() * seeds.length)] ?? {
+        title: "A Cozy Forest Walk",
+        theme: "peaceful",
+        idea: "Follows {name} along a quiet sunlit forest trail.",
+      };
       const charName = pickedChar ? `${pickedChar.name} the ${pickedChar.species ?? "woodland friend"}` : "a cozy little fox kit";
       const idea = body.prompt?.trim() || seed.idea.replace("{name}", charName);
       const title = body.prompt?.trim()
@@ -846,6 +828,33 @@ const server = Bun.serve({
       return Response.json({ slug }, { status: 201 });
     }
 
+    // Gracefully pause active render job after the current item finishes
+    if (req.method === "POST" && path === "/api/jobs/pause") {
+      if (!activeJob || activeJob.status !== "running") {
+        return Response.json({ ok: false, error: "No running job" }, { status: 404 });
+      }
+      if (activeJob.kind !== "render") {
+        return Response.json({ ok: false, error: "Single-scene re-render cannot be paused mid-image" }, { status: 409 });
+      }
+      const pauseFile = join(STORIES_DIR, activeJob.slug, ".pause");
+      writeFileSync(pauseFile, `${new Date().toISOString()}\n`);
+      activeJob.pauseRequested = true;
+      appendLog(activeJob.slug, "[UI] Pause requested — will pause automatically after the current step finishes.");
+      return Response.json({ ok: true, slug: activeJob.slug, pausing: true });
+    }
+
+    // Cancel a pending pause request while the current step is still running
+    if (req.method === "POST" && path === "/api/jobs/cancel-pause") {
+      if (!activeJob || activeJob.status !== "running") {
+        return Response.json({ ok: false, error: "No running job" }, { status: 404 });
+      }
+      const pauseFile = join(STORIES_DIR, activeJob.slug, ".pause");
+      if (existsSync(pauseFile)) rmSync(pauseFile, { force: true });
+      activeJob.pauseRequested = false;
+      appendLog(activeJob.slug, "[UI] Pause cancelled — will keep going.");
+      return Response.json({ ok: true, slug: activeJob.slug, pausing: false });
+    }
+
     // Stop active render job (and any running inference child)
     if (req.method === "POST" && path === "/api/jobs/stop") {
       if (!activeJob || activeJob.status !== "running" || !activeJob.proc) {
@@ -909,6 +918,15 @@ const server = Bun.serve({
         };
         const pid = launchRenderJob(slug, body);
         return Response.json({ ok: true, pid });
+      }
+
+      if (req.method === "POST" && sub === "resume") {
+        if (activeJob?.status === "running") {
+          return Response.json({ error: `Already running ${activeJob.slug}` }, { status: 409 });
+        }
+        const pid = launchRenderJob(slug, {});
+        appendLog(slug, "[UI] Resuming from last completed step...");
+        return Response.json({ ok: true, slug, pid }, { status: 202 });
       }
 
       if (req.method === "PUT" && sub === "attributes") {
@@ -984,6 +1002,8 @@ const server = Bun.serve({
             steps: number;
             cfgScale: number;
             threads: number;
+            cpuAffinity?: string;
+            mmap?: boolean;
           };
         }>(CONFIG_PATH);
         if (!cfg || !existsSync(cfg.bins.sd) || !existsSync(cfg.image.model)) {
@@ -1009,25 +1029,27 @@ const server = Bun.serve({
         const hasChar = Boolean(primaryKey && scene.view !== "scenic");
 
         const attrs = sb.attributes;
+        const imgPrompts = loadImagePrompts(cfg.image.stylePrefix ?? "", cfg.image.negativePrompt ?? "");
         const promptParts: string[] = [];
-        const artStyle = attrs?.art_style?.trim() || cfg.image.stylePrefix?.trim();
+        const artStyle = attrs?.art_style?.trim() || imgPrompts.stylePrefix;
         if (artStyle) promptParts.push(artStyle);
         const negParts: string[] = [];
-        if (cfg.image.negativePrompt?.trim()) negParts.push(cfg.image.negativePrompt.trim());
+        if (imgPrompts.negativePrompt) negParts.push(imgPrompts.negativePrompt);
 
         if (hasChar) {
+          const cycle = imgPrompts.views.autoViewCycle;
           const viewKey: Exclude<CameraView, "scenic"> =
             scene.view && scene.view !== "scenic"
               ? scene.view
-              : AUTO_VIEW_CYCLE[(Math.max(1, scene.id) - 1) % AUTO_VIEW_CYCLE.length]!;
-          promptParts.push(FACE_HIDDEN_VIEWS[viewKey]);
+              : cycle[(Math.max(1, scene.id) - 1) % cycle.length]!;
+          promptParts.push(imgPrompts.views.views[viewKey]);
           if (attrs?.outfit?.trim()) {
             promptParts.push(attrs.outfit.trim());
           } else if (primary?.visual_lock?.trim()) {
             promptParts.push(primary.visual_lock.trim());
           }
           if (primary?.negative_prompt?.trim()) negParts.push(primary.negative_prompt.trim());
-          negParts.push(FACE_HIDDEN_NEG);
+          negParts.push(imgPrompts.views.faceHiddenNegative);
         }
         promptParts.push(scene.visual_prompt.trim());
         if (attrs?.palette?.trim()) promptParts.push(attrs.palette.trim());
@@ -1047,7 +1069,12 @@ const server = Bun.serve({
           cfg.image.height,
         );
 
-        const args = [
+        const args: string[] = [];
+        const affinity = cfg.image.cpuAffinity?.trim();
+        if (affinity && existsSync("/usr/bin/taskset")) {
+          args.push("/usr/bin/taskset", "-c", affinity);
+        }
+        args.push(
           cfg.bins.sd,
           "-m",
           cfg.image.model,
@@ -1067,7 +1094,8 @@ const server = Bun.serve({
           String(newSeed),
           "-o",
           outImg,
-        ];
+        );
+        if (cfg.image.mmap) args.push("--mmap");
         if (cfg.image.samplingMethod) args.push("--sampling-method", cfg.image.samplingMethod);
         if (cfg.image.scheduler) args.push("--scheduler", cfg.image.scheduler);
         if (dedupNeg) args.push("-n", dedupNeg);

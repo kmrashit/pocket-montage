@@ -5,12 +5,18 @@
   "private": true,
   "scripts": {
     "ui": "bun run server.ts",
+    "tg": "bun run telegram.ts",
+    "tg:send": "bun run telegram.ts --send",
     "check": "bun run render.ts --check",
     "plan": "bun run render.ts --plan-only --prompt",
     "candidates": "bun run render.ts --candidates-only --candidates",
     "render": "bun run render.ts",
     "export": "bun run export.ts",
-    "clean": "rm -rf work/scenes/* work/audio/*"
+    "clean": "rm -rf work/scenes/* work/audio/*",
+    "graph": "bun run scripts/codegraph.ts build",
+    "graph:find": "bun run scripts/codegraph.ts find",
+    "graph:deps": "bun run scripts/codegraph.ts deps",
+    "graph:refs": "bun run scripts/codegraph.ts refs"
   },
   "devDependencies": {
     "@types/bun": "latest"

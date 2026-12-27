@@ -1,18 +1,9 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
 import { basename, join } from "path";
+import { buildStoryboardPrompt, loadImagePrompts, type CameraView } from "./prompts.ts";
+import { sendBundleToTelegram } from "./telegram.ts";
 
 type Motion = "zoom_in" | "zoom_out" | "pan_left" | "pan_right";
-type CameraView = "back" | "top" | "side_hoodie" | "over_shoulder" | "scenic";
-
-const FACE_HIDDEN_VIEWS: Record<Exclude<CameraView, "scenic">, string> = {
-  back: "rear back view from behind, hood up",
-  top: "top-down overhead view, rounded hood from above",
-  side_hoodie: "side profile silhouette, oversized raised hood",
-  over_shoulder: "over-the-shoulder rear view, raised hood",
-};
-
-const AUTO_VIEW_CYCLE: Array<Exclude<CameraView, "scenic">> = ["back", "side_hoodie", "top", "over_shoulder"];
-const FACE_HIDDEN_NEG = "front view, facing camera, visible face, eyes, pupils, snout, nose, mouth, close-up face, portrait, looking at viewer";
 const DEFAULT_CAST_PATH = "./characters/cast.json";
 
 interface VoiceConfig {
@@ -88,11 +79,13 @@ interface ProjectPaths {
   outDir: string;
   castPath: string | null;
   statePath: string | null;
+  pausePath: string | null;
 }
 
 interface RenderState {
-  status: "idle" | "running" | "done" | "error";
-  stage: "preflight" | "plan" | "tts" | "img" | "vfx" | "mux" | "done" | "error";
+  status: "idle" | "running" | "paused" | "done" | "error";
+  stage: "preflight" | "plan" | "tts" | "img" | "vfx" | "mux" | "paused" | "done" | "error";
+  pauseRequested?: boolean;
   currentScene: number | null;
   completedScenes: number[];
   totalScenes: number;
@@ -137,13 +130,15 @@ interface Config {
     taesd: string;
     samplingMethod?: string;
     scheduler?: string;
-    stylePrefix: string;
-    negativePrompt: string;
+    stylePrefix?: string;
+    negativePrompt?: string;
     width: number;
     height: number;
     steps: number;
     cfgScale: number;
     threads: number;
+    cpuAffinity?: string;
+    mmap?: boolean;
     seedBase: number;
     candidates: number;
   };
@@ -167,6 +162,7 @@ interface Config {
   themes: Record<string, ThemeConfig>;
   runtime: {
     warnAvailRamMB: number;
+    dropCaches?: boolean;
   };
 }
 
@@ -198,6 +194,7 @@ function resolveProjectPaths(cfg: Config, projectDir: string | null): ProjectPat
       outDir: cfg.paths.outDir,
       castPath: null,
       statePath: null,
+      pausePath: null,
     };
   }
   return {
@@ -209,6 +206,7 @@ function resolveProjectPaths(cfg: Config, projectDir: string | null): ProjectPat
     outDir: join(projectDir, "out"),
     castPath: join(projectDir, "cast.json"),
     statePath: join(projectDir, "state.json"),
+    pausePath: join(projectDir, ".pause"),
   };
 }
 
@@ -236,6 +234,30 @@ function writeState(statePath: string | null, state: RenderState): void {
   } catch {
     // Non-fatal state write error
   }
+}
+
+function isPauseRequested(pausePath: string | null): boolean {
+  return Boolean(pausePath && existsSync(pausePath));
+}
+
+function clearPauseFlag(pausePath: string | null): void {
+  if (!pausePath || !existsSync(pausePath)) return;
+  try {
+    rmSync(pausePath, { force: true });
+  } catch {
+    // Non-fatal
+  }
+}
+
+function pauseAndExit(paths: ProjectPaths, state: RenderState, message: string): void {
+  clearPauseFlag(paths.pausePath);
+  state.status = "paused";
+  state.stage = "paused";
+  state.pauseRequested = false;
+  state.currentScene = null;
+  state.message = message;
+  writeState(paths.statePath, state);
+  console.log(`\n[PAUSE] ${message}`);
 }
 
 function slugify(text: string): string {
@@ -388,23 +410,25 @@ function buildImagePrompt(
   cast: Record<string, CastMember>,
   attributes?: StoryAttributes,
 ): { prompt: string; negative: string; seedBase: number } {
+  const imgPrompts = loadImagePrompts(cfg.image.stylePrefix ?? "", cfg.image.negativePrompt ?? "");
   const parts: string[] = [];
-  const artStyle = attributes?.art_style?.trim() || cfg.image.stylePrefix.trim();
+  const artStyle = attributes?.art_style?.trim() || imgPrompts.stylePrefix;
   if (artStyle) parts.push(artStyle);
 
   const negParts: string[] = [];
-  if (cfg.image.negativePrompt.trim()) negParts.push(cfg.image.negativePrompt.trim());
+  if (imgPrompts.negativePrompt) negParts.push(imgPrompts.negativePrompt);
 
   let seedBase = cfg.image.seedBase + scene.id * 100;
   const charKeys = scene.characters ?? [];
   const hasCharacter = charKeys.length > 0 && scene.view !== "scenic";
   if (hasCharacter) {
     const primary = cast[charKeys[0]!.toLowerCase()];
+    const cycle = imgPrompts.views.autoViewCycle;
     const viewKey: Exclude<CameraView, "scenic"> =
       scene.view && scene.view !== "scenic"
         ? scene.view
-        : AUTO_VIEW_CYCLE[(Math.max(1, scene.id) - 1) % AUTO_VIEW_CYCLE.length]!;
-    parts.push(FACE_HIDDEN_VIEWS[viewKey]);
+        : cycle[(Math.max(1, scene.id) - 1) % cycle.length]!;
+    parts.push(imgPrompts.views.views[viewKey]);
     // Keep outfit minimal & identical across every character scene (fits SD1.x 77-token CLIP window)
     if (attributes?.outfit?.trim()) {
       parts.push(attributes.outfit.trim());
@@ -412,7 +436,7 @@ function buildImagePrompt(
       parts.push(primary.visual_lock.trim());
     }
     if (primary?.negative_prompt) negParts.push(primary.negative_prompt);
-    negParts.push(FACE_HIDDEN_NEG);
+    negParts.push(imgPrompts.views.faceHiddenNegative);
     if (typeof primary?.seed_base === "number") seedBase = primary.seed_base + scene.id * 10;
   }
 
@@ -561,21 +585,14 @@ async function generateStoryboard(
     .join("; ");
 
   const { width: resW, height: resH } = parseResolution(resolution);
-  const isShort = resH > resW;
-  const fullPrompt = [
-    `Return ONLY valid JSON matching the provided schema for a ${resolution} 30fps original animated animal kids story video storyboard.`,
-    `Theme: ${theme}. Create ${targetScenes} clear scenes with a wholesome story arc (hook, gentle problem, playful tries, warm moral ending).`,
-    isShort
-      ? "YouTube Shorts limit: Keep total duration strictly UNDER 175 seconds (< 3 minutes). Use crisp 5-8s narration lines."
-      : "Use comfortable 6-10s narration lines.",
-    'ALWAYS fill the top-level "attributes" object with SHORT, minimal phrases (3-7 words each) that lock consistency across ALL scenes: "art_style" (e.g. cozy storybook watercolor, soft daylight), "palette" (3 colors max), "setting" (main world), and "outfit" (EXACT single animal species + hoodie/cloak/bag colors, e.g. ginger fox kit, forest-green hoodie, tan pack).',
-    castSummary
-      ? `Original recurring cast you may use (max 1 character id per scene in "characters"): ${castSummary}.`
-      : "Invent 1 original animated animal character wearing a cozy hoodie/poncho/cloak so it stays consistent.",
-    'Visual framing rule: For EVERY character scene, set "view" to "back", "top", "side_hoodie", or "over_shoulder" so face details stay hidden. Use "scenic" (no characters) for environment-only shots.',
-    "Keep each scene visual_prompt SHORT (8-15 words) describing ONLY action/location/lighting. Do NOT repeat or change clothing colors inside scene visual_prompt — attributes.outfit handles that globally.",
-    `Story idea: ${storyPrompt}`,
-  ].join("\n\n");
+  const fullPrompt = buildStoryboardPrompt({
+    resolution,
+    theme,
+    targetScenes,
+    isShort: resH > resW,
+    castSummary,
+    storyPrompt,
+  });
 
   const args = [
     cfg.bins.llama,
@@ -628,6 +645,16 @@ function resolveSceneImageSize(
   return { width: cfg.image.width, height: cfg.image.height };
 }
 
+function tryDropCaches(): void {
+  try {
+    Bun.spawnSync(["sync"]);
+    writeFileSync("/proc/sys/vm/drop_caches", "3\n");
+    console.log("[MEM] Dropped Linux page caches before inference.");
+  } catch {
+    // Non-root or restricted sysctl — ignore cleanly
+  }
+}
+
 async function generateSceneImage(
   cfg: Config,
   prompt: string,
@@ -637,7 +664,12 @@ async function generateSceneImage(
   imgHeight: number,
   outPath: string,
 ): Promise<void> {
-  const sdArgs = [
+  const affinity = cfg.image.cpuAffinity?.trim();
+  const sdArgs: string[] = [];
+  if (affinity && hasBinary("taskset")) {
+    sdArgs.push("taskset", "-c", affinity);
+  }
+  sdArgs.push(
     cfg.bins.sd,
     "-m",
     cfg.image.model,
@@ -657,7 +689,8 @@ async function generateSceneImage(
     String(seed),
     "-o",
     outPath,
-  ];
+  );
+  if (cfg.image.mmap) sdArgs.push("--mmap");
   if (cfg.image.samplingMethod) sdArgs.push("--sampling-method", cfg.image.samplingMethod);
   if (cfg.image.scheduler) sdArgs.push("--scheduler", cfg.image.scheduler);
   if (negative) sdArgs.push("-n", negative);
@@ -679,10 +712,13 @@ async function main(): Promise<void> {
 
   runPreflight(cfg, paths);
 
+  clearPauseFlag(paths.pausePath);
+
   const nowIso = new Date().toISOString();
   const state: RenderState = {
     status: "running",
     stage: "preflight",
+    pauseRequested: false,
     currentScene: null,
     completedScenes: [],
     totalScenes: 0,
@@ -715,6 +751,10 @@ async function main(): Promise<void> {
         state.progressPct = 100;
         state.message = "Storyboard generated";
         writeState(paths.statePath, state);
+        return;
+      }
+      if (isPauseRequested(paths.pausePath)) {
+        pauseAndExit(paths, state, "Paused after storyboard generation. Click Continue to resume.");
         return;
       }
     }
@@ -760,37 +800,36 @@ async function main(): Promise<void> {
     const srtEntries: string[] = [];
     const chapters: Array<{ time: string; label: string }> = [];
     let cursorSec = 0;
+    const totalScenes = storyboard.scenes.length;
 
-    for (let idx = 0; idx < storyboard.scenes.length; idx++) {
-      const scene = storyboard.scenes[idx]!;
-      const tag = padId(scene.id);
-      const imgPath = join(paths.scenesDir, `scene_${tag}.png`);
-      const wavPath = join(paths.audioDir, `scene_${tag}.wav`);
-      const clipPath = join(paths.scenesDir, `clip_${tag}.mp4`);
-      const sceneBasePct = Math.round((idx / storyboard.scenes.length) * 90);
+    if (!mergeOnly) {
+      // Stage 2: Voiceover (TTS) for ALL scenes first so Piper exits before sd-cli loads
+      if (existsSync(cfg.bins.piper)) {
+        for (let idx = 0; idx < totalScenes; idx++) {
+          const scene = storyboard.scenes[idx]!;
+          const tag = padId(scene.id);
+          const wavPath = join(paths.audioDir, `scene_${tag}.wav`);
+          if (existsSync(wavPath)) continue;
 
-      state.currentScene = scene.id;
+          if (isPauseRequested(paths.pausePath)) {
+            pauseAndExit(
+              paths,
+              state,
+              `Paused during voiceover before scene ${tag} (${idx}/${totalScenes} audio ready). Click Continue to resume.`,
+            );
+            return;
+          }
 
-      if (mergeOnly) {
-        if (existsSync(clipPath)) {
-          const clipDur = (await getMediaDurationSec(clipPath)) ?? scene.duration_sec;
-          clipPaths.push(clipPath);
-          chapters.push({ time: formatChapterTime(cursorSec), label: `Scene ${scene.id}` });
-          srtEntries.push(`${srtEntries.length + 1}\n${formatSrtTime(cursorSec)} --> ${formatSrtTime(cursorSec + clipDur)}\n${scene.narration}\n`);
-          cursorSec += clipDur;
-          state.completedScenes.push(scene.id);
-        }
-        continue;
-      }
-
-      // Stage 2: Voiceover (TTS) first so timing matches real narration
-      if (!existsSync(wavPath) && existsSync(cfg.bins.piper)) {
-        const { name, voice } = resolveVoice(cfg, scene.speaker, cast);
-        if (existsSync(voice.model)) {
+          const { name, voice } = resolveVoice(cfg, scene.speaker, cast);
+          if (!existsSync(voice.model)) {
+            console.warn(`[SKIP] Scene ${tag}: missing TTS model ${voice.model}`);
+            continue;
+          }
           const pitch = voice.pitch ?? 1.0;
+          state.currentScene = scene.id;
           state.stage = "tts";
-          state.progressPct = sceneBasePct + 2;
-          state.message = `Synthesizing voice for scene ${tag} (${name})...`;
+          state.progressPct = Math.round(((idx + 0.5) / totalScenes) * 10);
+          state.message = `Synthesizing voice for scene ${tag} (${idx + 1}/${totalScenes}, ${name})...`;
           writeState(paths.statePath, state);
           console.log(`\n[TTS] Synthesizing scene ${tag} (voice=${name}, scale=${voice.lengthScale}, pitch=${pitch})...`);
           const rawWav = Math.abs(pitch - 1.0) > 0.01 ? `${wavPath}.raw.wav` : wavPath;
@@ -814,54 +853,166 @@ async function main(): Promise<void> {
             try { await Bun.file(rawWav).delete(); } catch {}
             if (!pf.ok) throw new Error(`ffmpeg pitch shift failed on scene ${tag}: ${pf.stderr}`);
           }
-        } else {
-          console.warn(`[SKIP] Scene ${tag}: missing TTS model ${voice.model}`);
+          if (isPauseRequested(paths.pausePath)) {
+            pauseAndExit(
+              paths,
+              state,
+              `Paused after scene ${tag} voiceover (${idx + 1}/${totalScenes} audio ready). Click Continue to resume.`,
+            );
+            return;
+          }
         }
       }
 
-      // Stage 3: Keyframes (single or multiple seeded candidates)
+      // Stage 3: Keyframes (sd-cli) for ALL scenes together (no interleaving with Piper/FFmpeg)
       if (existsSync(cfg.bins.sd) && existsSync(cfg.image.model)) {
-        const { prompt: styledPrompt, negative, seedBase } = buildImagePrompt(cfg, scene, cast, storyboard.attributes);
-        const { width: imgW, height: imgH } = resolveSceneImageSize(cfg, storyboard.resolution, scene.motion);
+        const needsAnyImage = storyboard.scenes.some((s) => {
+          const t = padId(s.id);
+          if (candidateCount > 1 || candidatesOnly) {
+            for (let c = 1; c <= candidateCount; c++) {
+              if (!existsSync(join(paths.candidatesDir, `scene_${t}_c${c}.png`)) || forceImages) return true;
+            }
+            return false;
+          }
+          return !existsSync(join(paths.scenesDir, `scene_${t}.png`)) || forceImages;
+        });
 
-        if (candidateCount > 1 || candidatesOnly) {
-          for (let c = 1; c <= candidateCount; c++) {
-            const candPath = join(paths.candidatesDir, `scene_${tag}_c${c}.png`);
-            if (!existsSync(candPath) || forceImages) {
-              state.stage = "img";
-              state.progressPct = Math.round(((idx + (c / candidateCount) * 0.65) / storyboard.scenes.length) * 90);
-              state.message = `Rendering scene ${tag} candidate ${c}/${candidateCount} (${imgW}x${imgH})...`;
-              writeState(paths.statePath, state);
-              console.log(`\n[IMG] Rendering scene ${tag} candidate ${c}/${candidateCount} (${imgW}x${imgH}, ${scene.motion}, seed=${seedBase + c - 1})...`);
-              await generateSceneImage(cfg, styledPrompt, negative, seedBase + c - 1, imgW, imgH, candPath);
-            }
-          }
-          if (scene.candidate) {
-            const chosen = join(paths.candidatesDir, `scene_${tag}_c${scene.candidate}.png`);
-            if (existsSync(chosen)) {
-              copyFileSync(chosen, imgPath);
-              console.log(`[PICK] Scene ${tag} -> candidate ${scene.candidate}`);
-            } else {
-              console.warn(`[WARN] Scene ${tag}: candidate ${scene.candidate} not found at ${chosen}`);
-            }
-          } else if (!existsSync(imgPath)) {
-            const first = join(paths.candidatesDir, `scene_${tag}_c1.png`);
-            if (existsSync(first)) copyFileSync(first, imgPath);
-          }
-          if (candidatesOnly) {
-            state.completedScenes.push(scene.id);
-            state.progressPct = Math.round(((idx + 1) / storyboard.scenes.length) * 100);
-            writeState(paths.statePath, state);
-            continue;
-          }
-        } else if (!existsSync(imgPath) || forceImages) {
-          state.stage = "img";
-          state.progressPct = sceneBasePct + 5;
-          state.message = `Rendering keyframe for scene ${tag} (${imgW}x${imgH})...`;
-          writeState(paths.statePath, state);
-          console.log(`\n[IMG] Rendering scene ${tag} (${imgW}x${imgH}, ${scene.motion}, seed=${seedBase})...`);
-          await generateSceneImage(cfg, styledPrompt, negative, seedBase, imgW, imgH, imgPath);
+        if (needsAnyImage && (cfg.runtime.dropCaches || Bun.argv.includes("--drop-caches"))) {
+          tryDropCaches();
         }
+
+        const totalImgJobs = Math.max(1, totalScenes * (candidateCount > 1 || candidatesOnly ? candidateCount : 1));
+        let doneImgJobs = 0;
+
+        for (let idx = 0; idx < totalScenes; idx++) {
+          const scene = storyboard.scenes[idx]!;
+          const tag = padId(scene.id);
+          const imgPath = join(paths.scenesDir, `scene_${tag}.png`);
+          const { prompt: styledPrompt, negative, seedBase } = buildImagePrompt(cfg, scene, cast, storyboard.attributes);
+          const { width: imgW, height: imgH } = resolveSceneImageSize(cfg, storyboard.resolution, scene.motion);
+
+          state.currentScene = scene.id;
+
+          if (candidateCount > 1 || candidatesOnly) {
+            for (let c = 1; c <= candidateCount; c++) {
+              const candPath = join(paths.candidatesDir, `scene_${tag}_c${c}.png`);
+              if (!existsSync(candPath) || forceImages) {
+                if (isPauseRequested(paths.pausePath)) {
+                  pauseAndExit(
+                    paths,
+                    state,
+                    `Paused before scene ${tag} candidate ${c}/${candidateCount}. Click Continue to resume.`,
+                  );
+                  return;
+                }
+                state.stage = "img";
+                state.progressPct = 10 + Math.round((doneImgJobs / totalImgJobs) * 65);
+                state.message = `Rendering scene ${tag} candidate ${c}/${candidateCount} (${imgW}x${imgH})...`;
+                writeState(paths.statePath, state);
+                console.log(`\n[IMG] Rendering scene ${tag} candidate ${c}/${candidateCount} (${imgW}x${imgH}, ${scene.motion}, seed=${seedBase + c - 1})...`);
+                await generateSceneImage(cfg, styledPrompt, negative, seedBase + c - 1, imgW, imgH, candPath);
+                doneImgJobs++;
+                if (isPauseRequested(paths.pausePath)) {
+                  pauseAndExit(
+                    paths,
+                    state,
+                    `Paused after scene ${tag} candidate ${c}/${candidateCount}. Click Continue to resume.`,
+                  );
+                  return;
+                }
+              } else {
+                doneImgJobs++;
+              }
+            }
+            if (scene.candidate) {
+              const chosen = join(paths.candidatesDir, `scene_${tag}_c${scene.candidate}.png`);
+              if (existsSync(chosen)) {
+                copyFileSync(chosen, imgPath);
+                console.log(`[PICK] Scene ${tag} -> candidate ${scene.candidate}`);
+              } else {
+                console.warn(`[WARN] Scene ${tag}: candidate ${scene.candidate} not found at ${chosen}`);
+              }
+            } else if (!existsSync(imgPath)) {
+              const first = join(paths.candidatesDir, `scene_${tag}_c1.png`);
+              if (existsSync(first)) copyFileSync(first, imgPath);
+            }
+            if (candidatesOnly) {
+              state.completedScenes.push(scene.id);
+              state.progressPct = Math.round(((idx + 1) / totalScenes) * 100);
+              writeState(paths.statePath, state);
+            }
+          } else if (!existsSync(imgPath) || forceImages) {
+            if (isPauseRequested(paths.pausePath)) {
+              pauseAndExit(
+                paths,
+                state,
+                `Paused before scene ${tag} image (${idx}/${totalScenes} images ready). Click Continue to resume.`,
+              );
+              return;
+            }
+            state.stage = "img";
+            state.progressPct = 10 + Math.round((doneImgJobs / totalImgJobs) * 65);
+            state.message = `Rendering keyframe for scene ${tag} (${idx + 1}/${totalScenes}, ${imgW}x${imgH})...`;
+            writeState(paths.statePath, state);
+            console.log(`\n[IMG] Rendering scene ${tag} (${imgW}x${imgH}, ${scene.motion}, seed=${seedBase})...`);
+            await generateSceneImage(cfg, styledPrompt, negative, seedBase, imgW, imgH, imgPath);
+            doneImgJobs++;
+            if (isPauseRequested(paths.pausePath)) {
+              state.completedScenes.push(scene.id);
+              state.progressPct = 10 + Math.round((doneImgJobs / totalImgJobs) * 65);
+              pauseAndExit(
+                paths,
+                state,
+                `Paused after scene ${tag} image (${idx + 1}/${totalScenes} images ready). Click Continue to resume.`,
+              );
+              return;
+            }
+          } else {
+            doneImgJobs++;
+          }
+        }
+      }
+    }
+
+    if (candidatesOnly) {
+      state.status = "done";
+      state.stage = "done";
+      state.currentScene = null;
+      state.progressPct = 100;
+      state.message = `Generated candidates in ${paths.candidatesDir}`;
+      writeState(paths.statePath, state);
+      console.log(`\nCandidate images ready in ${paths.candidatesDir}. Set "candidate": N in storyboard.json, then run "bun run render".`);
+      return;
+    }
+
+    // Stage 4: Ken Burns VFX + natural color grade + padded narration for ALL scenes
+    for (let idx = 0; idx < totalScenes; idx++) {
+      const scene = storyboard.scenes[idx]!;
+      const tag = padId(scene.id);
+      if (isPauseRequested(paths.pausePath)) {
+        pauseAndExit(
+          paths,
+          state,
+          `Paused before encoding clip ${tag} (${state.completedScenes.length}/${totalScenes} done). Click Continue to resume.`,
+        );
+        return;
+      }
+      const imgPath = join(paths.scenesDir, `scene_${tag}.png`);
+      const wavPath = join(paths.audioDir, `scene_${tag}.wav`);
+      const clipPath = join(paths.scenesDir, `clip_${tag}.mp4`);
+
+      state.currentScene = scene.id;
+
+      if (mergeOnly) {
+        if (existsSync(clipPath)) {
+          const clipDur = (await getMediaDurationSec(clipPath)) ?? scene.duration_sec;
+          clipPaths.push(clipPath);
+          chapters.push({ time: formatChapterTime(cursorSec), label: `Scene ${scene.id}` });
+          srtEntries.push(`${srtEntries.length + 1}\n${formatSrtTime(cursorSec)} --> ${formatSrtTime(cursorSec + clipDur)}\n${scene.narration}\n`);
+          cursorSec += clipDur;
+          state.completedScenes.push(scene.id);
+        }
+        continue;
       }
 
       if (!existsSync(imgPath)) {
@@ -869,7 +1020,6 @@ async function main(): Promise<void> {
         continue;
       }
 
-      // Stage 5a: Ken Burns VFX + natural color grade + padded narration (skip if clip already up-to-date)
       const narrationDur = await getMediaDurationSec(wavPath);
       const duration = narrationDur
         ? Math.max(scene.duration_sec, narrationDur + cfg.video.narrationPadSec)
@@ -888,7 +1038,7 @@ async function main(): Promise<void> {
         srtEntries.push(`${srtEntries.length + 1}\n${formatSrtTime(cursorSec)} --> ${formatSrtTime(cursorSec + cachedDur)}\n${scene.narration}\n`);
         cursorSec += cachedDur;
         state.completedScenes.push(scene.id);
-        state.progressPct = Math.round(((idx + 1) / storyboard.scenes.length) * 90);
+        state.progressPct = 75 + Math.round(((idx + 1) / totalScenes) * 17);
         writeState(paths.statePath, state);
         continue;
       }
@@ -909,8 +1059,8 @@ async function main(): Promise<void> {
       );
 
       state.stage = "vfx";
-      state.progressPct = Math.round(((idx + 0.7) / storyboard.scenes.length) * 90);
-      state.message = `Encoding clip ${tag} (${duration.toFixed(1)}s, ${scene.motion})...`;
+      state.progressPct = 75 + Math.round((idx / totalScenes) * 17);
+      state.message = `Encoding clip ${tag} (${idx + 1}/${totalScenes}, ${duration.toFixed(1)}s, ${scene.motion})...`;
       writeState(paths.statePath, state);
       console.log(`\n[VFX] Building clip ${tag} (${duration.toFixed(2)}s, ${scene.motion}, sat=${saturation})...`);
 
@@ -976,19 +1126,16 @@ async function main(): Promise<void> {
       srtEntries.push(`${srtEntries.length + 1}\n${formatSrtTime(cursorSec)} --> ${formatSrtTime(cursorSec + actualDur)}\n${scene.narration}\n`);
       cursorSec += actualDur;
       state.completedScenes.push(scene.id);
-      state.progressPct = Math.round(((idx + 1) / storyboard.scenes.length) * 90);
+      state.progressPct = 75 + Math.round(((idx + 1) / totalScenes) * 17);
       writeState(paths.statePath, state);
-    }
-
-    if (candidatesOnly) {
-      state.status = "done";
-      state.stage = "done";
-      state.currentScene = null;
-      state.progressPct = 100;
-      state.message = `Generated candidates in ${paths.candidatesDir}`;
-      writeState(paths.statePath, state);
-      console.log(`\nCandidate images ready in ${paths.candidatesDir}. Set "candidate": N in storyboard.json, then run "bun run render".`);
-      return;
+      if (isPauseRequested(paths.pausePath)) {
+        pauseAndExit(
+          paths,
+          state,
+          `Paused after clip ${tag} (${state.completedScenes.length}/${totalScenes} done). Click Continue to resume.`,
+        );
+        return;
+      }
     }
 
     if (clipPaths.length === 0) {
@@ -1184,6 +1331,18 @@ async function main(): Promise<void> {
     state.message = `Done -> ${finalPath}`;
     writeState(paths.statePath, state);
     console.log(`Done -> ${finalPath}`);
+
+    if (paths.root) {
+      try {
+        const tg = await sendBundleToTelegram(paths.root);
+        if (tg.ok) console.log(`[TG] ${tg.message}`);
+        else if (!tg.message.includes("not configured") && !tg.message.includes("disabled")) {
+          console.warn(`[TG] ${tg.message}`);
+        }
+      } catch (err) {
+        console.warn(`[TG] Auto-send failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     state.status = "error";

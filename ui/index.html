@@ -45,14 +45,18 @@
     .btn-primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
     .btn-primary:hover:not(:disabled) { background: #e4e4e7; }
     .btn-danger { border-color: rgba(239,68,68,.35); background: var(--err-bg); color: #fca5a5; }
+    .btn-warn { border-color: rgba(245,158,11,.4); background: var(--warn-bg); color: #fcd34d; }
+    .btn-warn:hover:not(:disabled) { background: rgba(245,158,11,.2); border-color: rgba(245,158,11,.6); }
     .btn-sm { padding: 5px 9px; font-size: 12px; border-radius: 6px; }
     .badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--border); background: var(--muted); color: var(--muted-fg); text-transform: uppercase; letter-spacing: .03em; }
     .badge.done { color: #86efac; border-color: rgba(34,197,94,.3); background: var(--ok-bg); }
     .badge.running { color: #93c5fd; border-color: rgba(59,130,246,.35); background: var(--info-bg); }
+    .badge.paused { color: #fcd34d; border-color: rgba(245,158,11,.4); background: var(--warn-bg); }
     .badge.error { color: #fca5a5; border-color: rgba(239,68,68,.35); background: var(--err-bg); }
     .badge.draft, .badge.idle { color: var(--muted-fg); }
     .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted-fg); display: inline-block; }
     .dot.live { background: var(--info); box-shadow: 0 0 0 3px rgba(59,130,246,.2); }
+    .dot.warn { background: var(--warn); box-shadow: 0 0 0 3px rgba(245,158,11,.2); }
     .dot.ok { background: var(--ok); }
     .metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin: 14px 0; }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; }
@@ -170,16 +174,17 @@
     <section class="card banner" id="activeBanner" style="display:none">
       <div class="row" style="justify-content:space-between">
         <div class="row">
-          <span class="badge running"><i class="dot live"></i>RUNNING</span>
+          <span class="badge running" id="bannerBadge"><i class="dot live" id="bannerDot"></i><span id="bannerStatus">RUNNING</span></span>
           <strong id="bannerSlug" class="mono"></strong>
           <span id="bannerMsg" class="muted"></span>
         </div>
         <div class="row">
           <span id="bannerPct" class="mono">0%</span>
-          <button class="btn btn-danger btn-sm" id="btnStop">Stop</button>
+          <button class="btn btn-warn btn-sm" id="btnPause">Pause</button>
+          <button class="btn btn-primary btn-sm" id="btnContinue" style="display:none">▶ Continue</button>
         </div>
       </div>
-      <div class="bar blue" style="margin-top:8px"><i id="bannerBar" style="width:0%"></i></div>
+      <div class="bar blue" id="bannerBarWrap" style="margin-top:8px"><i id="bannerBar" style="width:0%"></i></div>
     </section>
 
     <div class="grid">
@@ -318,7 +323,7 @@
 <script>
 const $ = (id) => document.getElementById(id);
 let stories = [];
-let themes = ["forest", "christmas", "halloween", "bedtime"];
+let themes = ["forest", "peaceful", "adventure", "christmas", "halloween", "mystery", "bedtime", "motivation", "epic", "newyear"];
 let characters = [];
 let selectedSlug = null;
 let selectedDetail = null;
@@ -408,23 +413,55 @@ function updateMetrics(m, job) {
     $("diskSub").textContent = `free ${m.diskFreeGB} GB`;
   }
 
-  const running = job && job.status === "running";
-  $("activeBanner").style.display = running ? "block" : "none";
+  const running = Boolean(job && job.status === "running");
+  const paused = Boolean(job && job.status === "paused");
+  const showBanner = running || paused;
+  $("activeBanner").style.display = showBanner ? "block" : "none";
   const autoBtn = $("btnAutoMake");
-  if (autoBtn) autoBtn.disabled = Boolean(running);
+  if (autoBtn) autoBtn.disabled = running;
   if (running) {
-    $("jobStage").textContent = (job.stage || "run").toUpperCase();
+    const pausing = Boolean(job.pauseRequested);
+    $("jobStage").textContent = pausing ? "PAUSING" : (job.stage || "run").toUpperCase();
     $("jobVal").textContent = job.slug;
+    $("jobBar").className = pausing ? "bar warn" : "bar blue";
     $("jobBar").firstElementChild.style.width = (job.progressPct || 0) + "%";
     const child = job.child ? `${job.child.comm} pid=${job.child.pid} rss=${job.child.rssMB}MB` : `pid=${job.pid} ${fmtDur((Date.now() - job.startedAtMs)/1000)}`;
-    $("jobSub").textContent = child;
+    $("jobSub").textContent = pausing ? "will pause after current step" : child;
+    $("bannerBadge").className = pausing ? "badge paused" : "badge running";
+    $("bannerDot").className = pausing ? "dot warn" : "dot live";
+    $("bannerStatus").textContent = pausing ? "PAUSING" : "RUNNING";
+    $("bannerBarWrap").className = pausing ? "bar warn" : "bar blue";
     $("bannerSlug").textContent = job.slug;
-    $("bannerMsg").textContent = job.message || "";
+    $("bannerMsg").textContent = pausing ? `${job.message || ""} (pausing after current step...)` : (job.message || "");
     $("bannerPct").textContent = (job.progressPct || 0) + "%";
     $("bannerBar").style.width = (job.progressPct || 0) + "%";
+    const pauseBtn = $("btnPause");
+    pauseBtn.style.display = "inline-flex";
+    pauseBtn.disabled = job.kind !== "render";
+    pauseBtn.title = job.kind !== "render" ? "Single-scene re-render finishes automatically" : (pausing ? "Cancel pause request" : "Pause after current step finishes");
+    pauseBtn.textContent = pausing ? "Cancel Pause" : "⏸ Pause";
+    pauseBtn.className = pausing ? "btn btn-sm" : "btn btn-warn btn-sm";
+    $("btnContinue").style.display = "none";
+  } else if (paused) {
+    $("jobStage").textContent = "PAUSED";
+    $("jobVal").textContent = job.slug;
+    $("jobBar").className = "bar warn";
+    $("jobBar").firstElementChild.style.width = (job.progressPct || 0) + "%";
+    $("jobSub").textContent = "ready to continue from last done";
+    $("bannerBadge").className = "badge paused";
+    $("bannerDot").className = "dot warn";
+    $("bannerStatus").textContent = "PAUSED";
+    $("bannerBarWrap").className = "bar warn";
+    $("bannerSlug").textContent = job.slug;
+    $("bannerMsg").textContent = job.message || "Paused — click Continue to resume";
+    $("bannerPct").textContent = (job.progressPct || 0) + "%";
+    $("bannerBar").style.width = (job.progressPct || 0) + "%";
+    $("btnPause").style.display = "none";
+    $("btnContinue").style.display = "inline-flex";
   } else {
     $("jobStage").textContent = "IDLE";
     $("jobVal").textContent = "None running";
+    $("jobBar").className = "bar blue";
     $("jobBar").firstElementChild.style.width = "0%";
     $("jobSub").textContent = "ready for next job";
   }
@@ -445,8 +482,9 @@ function renderList() {
     return;
   }
   $("epList").innerHTML = filtered.map((e) => {
-    const status = (currentJob && currentJob.status === "running" && currentJob.slug === e.slug) ? "running" : e.status;
-    const pct = (status === "running" && currentJob) ? currentJob.progressPct : e.progressPct;
+    const isJobThis = currentJob && currentJob.slug === e.slug;
+    const status = (isJobThis && (currentJob.status === "running" || currentJob.status === "paused")) ? currentJob.status : e.status;
+    const pct = (isJobThis && (status === "running" || status === "paused")) ? currentJob.progressPct : e.progressPct;
     return `
       <div class="ep-item ${e.slug === selectedSlug ? "active" : ""}" data-slug="${esc(e.slug)}">
         <div class="ep-title">
@@ -459,7 +497,7 @@ function renderList() {
           <span>${e.sceneCount} scenes</span>
           <span>${fmtBytes(e.totalBytes)}</span>
         </div>
-        <div class="bar ${status === "running" ? "blue" : status === "done" ? "green" : ""}" style="margin-top:6px;height:4px">
+        <div class="bar ${status === "running" ? "blue" : status === "paused" ? "warn" : status === "done" ? "green" : ""}" style="margin-top:6px;height:4px">
           <i style="width:${pct}%"></i>
         </div>
       </div>
@@ -505,7 +543,7 @@ function renderDetail() {
         <label class="chk"><input type="checkbox" id="runRegen" /> Regen images</label>
         <div class="row" style="justify-content:flex-end">
           <button class="btn btn-sm" id="btnMerge" ${anyRunning ? "disabled" : ""}>Merge Only</button>
-          <button class="btn btn-primary btn-sm" id="btnStart" ${anyRunning ? "disabled" : ""}>${status === "done" ? "Build / Resume" : "Build Full Video"}</button>
+          <button class="btn btn-primary btn-sm" id="btnStart" ${anyRunning ? "disabled" : ""}>${status === "paused" ? "▶ Continue" : status === "done" ? "Build / Resume" : "Build Full Video"}</button>
         </div>
       </div>
 
@@ -833,10 +871,31 @@ async function startRender(mergeOnly = false) {
   renderDetail();
 }
 
-async function stopRender() {
-  const res = await fetch("/api/jobs/stop", { method: "POST" });
+async function togglePause() {
+  const pausing = Boolean(currentJob && currentJob.pauseRequested);
+  const url = pausing ? "/api/jobs/cancel-pause" : "/api/jobs/pause";
+  const res = await fetch(url, { method: "POST" });
   const data = await res.json();
-  toast(data.ok ? "Stopping render..." : (data.error || "No active job"));
+  if (!res.ok) { toast(data.error || "Pause failed"); return; }
+  toast(pausing ? "Pause cancelled — keeping going" : "Will pause after current step finishes");
+  if (currentJob) {
+    currentJob.pauseRequested = !pausing;
+    updateMetrics(null, currentJob);
+  }
+}
+
+async function continueRender(slugOverride) {
+  const slug = slugOverride || (currentJob && currentJob.slug) || selectedSlug;
+  if (!slug) return;
+  const res = await fetch(`/api/stories/${encodeURIComponent(slug)}/resume`, { method: "POST" });
+  const data = await res.json();
+  if (!res.ok) { toast(data.error || "Resume failed"); return; }
+  selectedSlug = slug;
+  lastLogs = [`[UI] Continuing ${slug} from last completed step...`];
+  activeTab = "logs";
+  toast(`Continuing ${slug}...`);
+  await fetchStories();
+  renderDetail();
 }
 
 async function exportStory() {
@@ -969,7 +1028,8 @@ document.addEventListener("keydown", (e) => {
 
 $("searchInput").addEventListener("input", renderList);
 $("btnRefresh").addEventListener("click", () => { fetchStories(); toast("Refreshed"); });
-$("btnStop").addEventListener("click", stopRender);
+$("btnPause").addEventListener("click", togglePause);
+$("btnContinue").addEventListener("click", () => continueRender());
 $("btnNew").addEventListener("click", () => $("newModal").showModal());
 $("btnCancelModal").addEventListener("click", () => $("newModal").close());
 $("btnAutoMake").addEventListener("click", () => $("autoModal").showModal());

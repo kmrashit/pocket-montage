@@ -10,7 +10,7 @@ Rules for coding and content-production agents working in this repository:
 
 ## Story Workflow (One Folder per Video)
 Each video lives in `stories/<NNN-slug>/` (gitignored):
-1. `brief.md` — Story idea, target duration, moral, theme (`forest`, `peaceful`, `adventure`, `christmas`, `halloween`, `mystery`, `bedtime`, `motivation`, `epic`), format (`1080x1920` **OR** `1920x1080`).
+1. `brief.md` — Story idea, target duration, moral, theme (`forest`, `peaceful`, `adventure`, `christmas`, `halloween`, `mystery`, `bedtime`, `motivation`, `epic`, `newyear`), format (`1080x1920` **OR** `1920x1080`).
 2. `cast.json` — Original animated animal characters (inherits defaults from `characters/cast.json`) with `visual_lock`, `negative_prompt`, `seed_base`, `tone`, `voice`. **Keep 1 character per frame** and use face-hidden views (`back`, `top`, `side_hoodie`, `over_shoulder`) or `scenic` shots so no uncanny eyes/faces appear.
 3. `storyboard.json` — Approved shot list conforming to `storyboard.schema.json`.
 4. `scenes/` & `scenes/candidates/` — Generated PNGs and picked winners.
@@ -30,4 +30,10 @@ bun run check                              # Preflight: RAM, binaries, models, v
 bun run render --project stories/<slug>    # Render an isolated story
 bun run export --project stories/<slug>    # Copy final video to /mnt/sdcard/Movies/pocket-montage/
 bun run ui                                 # Launch lightweight Bun dashboard (port 3456)
+bun run graph                              # Rebuild local Codegraph index (local/codegraph.json)
+bun run graph:find <name>                  # Find functions, types, consts, and API routes
+bun run graph:deps <file>                  # Inspect file imports, dependents, and exports
+bun run graph:refs <symbol>                # Find all references to a symbol across indexed files
 ```
+
+- **Codegraph (Low-Token Search):** Use `bun run graph:find <name>`, `bun run graph:deps <file>`, or `bun run graph:refs <symbol>` (`scripts/codegraph.ts`, pure Bun, `local/codegraph.json`) before broad repo-wide grepping.

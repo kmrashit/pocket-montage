@@ -1,0 +1,24 @@
+{
+  "attributes": {
+    "art_style": "cozy animated storybook illustration, soft daylight",
+    "palette": "warm cream, sage green, soft gold",
+    "setting": "peaceful sunlit woodland meadow",
+    "outfit": "ginger fox kit, forest-green hoodie up, tan pack"
+  },
+  "starterScene": {
+    "speaker": "narrator_f",
+    "view": "back",
+    "narration": "Once upon a time, a cozy new adventure began along the quiet forest trail.",
+    "visual_prompt": "cozy sunlit forest path lined with soft moss and gentle morning mist",
+    "motion": "zoom_in",
+    "duration_sec": 4
+  },
+  "durationRules": {
+    "shorts": "YouTube Shorts limit: Keep total duration strictly UNDER 175 seconds (< 3 minutes). Use crisp 5-8s narration lines.",
+    "landscape": "Use comfortable 6-10s narration lines."
+  },
+  "castRules": {
+    "withCast": "Original recurring cast you may use (max 1 character id per scene in \"characters\"): {{castSummary}}.",
+    "empty": "Invent 1 original animated animal character wearing a cozy hoodie/poncho/cloak so it stays consistent."
+  }
+}
