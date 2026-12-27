@@ -30,7 +30,8 @@
     * { box-sizing: border-box; }
     html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 14px; line-height: 1.45; }
     a { color: inherit; text-decoration: none; }
-    button, input, select { font: inherit; color: inherit; }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    textarea { resize: vertical; }
     .wrap { max-width: 1280px; margin: 0 auto; padding: 16px; }
     header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 14px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
     .brand { display: flex; align-items: center; gap: 10px; }
@@ -199,8 +200,8 @@
         <div class="field" style="flex:1">
           <label>Format</label>
           <select name="resolution">
-            <option value="1080x1920">1080x1920 (Shorts 9:16)</option>
             <option value="1920x1080">1920x1080 (Full HD 16:9)</option>
+            <option value="1080x1920">1080x1920 (Shorts 9:16)</option>
           </select>
         </div>
         <div class="field" style="flex:1">
@@ -210,6 +211,19 @@
           </select>
         </div>
       </div>
+      <div class="field" style="margin-bottom:9px">
+        <label>Target Length</label>
+        <select name="scenes">
+          <option value="6">Short (~45s · 6 scenes)</option>
+          <option value="12" selected>Full Story (~2 min · 12 scenes)</option>
+          <option value="18">Full Story (~3 min · 18 scenes)</option>
+        </select>
+      </div>
+      <div class="field" style="margin-bottom:6px">
+        <label>Story Idea (for auto-build)</label>
+        <textarea class="input" name="prompt" rows="3" placeholder="e.g. A curious little hedgehog finds a lost lantern in the snowy woods and learns kindness lights the way."></textarea>
+      </div>
+      <label class="chk"><input type="checkbox" name="autoBuild" /> Auto-plan all scenes, render &amp; merge final video now</label>
       <div class="row" style="justify-content:flex-end;margin-top:12px">
         <button class="btn btn-sm" type="button" id="btnCancelModal">Cancel</button>
         <button class="btn btn-primary btn-sm" type="submit">Create</button>
@@ -377,7 +391,8 @@ function renderDetail() {
         <label class="chk"><input type="checkbox" id="runCandOnly" /> Candidates only</label>
         <label class="chk"><input type="checkbox" id="runRegen" /> Regen images</label>
         <div class="row" style="justify-content:flex-end">
-          <button class="btn btn-primary btn-sm" id="btnStart" ${anyRunning ? "disabled" : ""}>${status === "done" ? "Re-run / Resume" : "Start Render"}</button>
+          <button class="btn btn-sm" id="btnMerge" ${anyRunning ? "disabled" : ""}>Merge Only</button>
+          <button class="btn btn-primary btn-sm" id="btnStart" ${anyRunning ? "disabled" : ""}>${status === "done" ? "Build / Resume" : "Build Full Video"}</button>
         </div>
       </div>
 
@@ -496,7 +511,9 @@ function renderDetail() {
 
   pane.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => { activeTab = b.dataset.tab; renderDetail(); }));
   const startBtn = $("btnStart");
-  if (startBtn) startBtn.addEventListener("click", startRender);
+  if (startBtn) startBtn.addEventListener("click", () => startRender(false));
+  const mergeBtn = $("btnMerge");
+  if (mergeBtn) mergeBtn.addEventListener("click", () => startRender(true));
   const expBtn = $("btnExport");
   if (expBtn) expBtn.addEventListener("click", exportEpisode);
   const clearBtn = $("btnClearLog");
@@ -527,14 +544,16 @@ async function selectEpisode(slug, quiet = false) {
   renderDetail();
 }
 
-async function startRender() {
+async function startRender(mergeOnly = false) {
   if (!selectedSlug) return;
-  const payload = {
-    candidates: Number($("runCand").value || 1),
-    candidatesOnly: $("runCandOnly").checked,
-    regenImages: $("runRegen").checked,
-    theme: $("runTheme").value || undefined,
-  };
+  const payload = mergeOnly
+    ? { mergeOnly: true, theme: $("runTheme").value || undefined }
+    : {
+        candidates: Number($("runCand").value || 1),
+        candidatesOnly: $("runCandOnly").checked,
+        regenImages: $("runRegen").checked,
+        theme: $("runTheme").value || undefined,
+      };
   const res = await fetch(`/api/episodes/${encodeURIComponent(selectedSlug)}/render`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -542,9 +561,9 @@ async function startRender() {
   });
   const data = await res.json();
   if (!res.ok) { toast(data.error || "Failed to start"); return; }
-  lastLogs = [`[UI] Started ${selectedSlug}...`];
+  lastLogs = [`[UI] Started ${mergeOnly ? "merge" : "build"} for ${selectedSlug}...`];
   activeTab = "logs";
-  toast("Render started");
+  toast(mergeOnly ? "Merging final video..." : "Full video build started");
   renderDetail();
 }
 
@@ -603,18 +622,45 @@ $("btnCancelModal").addEventListener("click", () => $("newModal").close());
 $("newForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const fd = new FormData(e.target);
+  const raw = Object.fromEntries(fd.entries());
+  const autoBuild = fd.get("autoBuild") === "on";
   const res = await fetch("/api/episodes", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(Object.fromEntries(fd.entries())),
+    body: JSON.stringify({
+      slug: raw.slug,
+      title: raw.title,
+      resolution: raw.resolution,
+      theme: raw.theme,
+    }),
   });
   const data = await res.json();
   if (!res.ok) { toast(data.error || "Create failed"); return; }
   $("newModal").close();
   e.target.reset();
-  toast(`Created ${data.slug}`);
   selectedSlug = data.slug;
   await fetchEpisodes();
+  if (autoBuild && String(raw.prompt || "").trim()) {
+    const r = await fetch(`/api/episodes/${encodeURIComponent(data.slug)}/render`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        prompt: String(raw.prompt).trim(),
+        resolution: raw.resolution,
+        theme: raw.theme,
+        scenes: Number(raw.scenes || 12),
+      }),
+    });
+    if (r.ok) {
+      activeTab = "logs";
+      toast(`Auto-building ${data.slug}...`);
+      renderDetail();
+      return;
+    }
+    toast("Created, but auto-build failed to start");
+    return;
+  }
+  toast(`Created ${data.slug}`);
 });
 
 fetchEpisodes();

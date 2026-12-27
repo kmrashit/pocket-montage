@@ -443,9 +443,17 @@ const server = Bun.serve({
           candidates?: number;
           candidatesOnly?: boolean;
           regenImages?: boolean;
+          mergeOnly?: boolean;
           theme?: string;
+          prompt?: string;
+          resolution?: string;
+          scenes?: number;
         };
         const args = ["bun", "run", "render.ts", "--project", join("episodes", slug)];
+        if (body.mergeOnly) args.push("--merge-only");
+        if (body.prompt && body.prompt.trim()) args.push("--prompt", body.prompt.trim());
+        if (body.resolution) args.push("--resolution", body.resolution);
+        if (body.scenes && body.scenes >= 2) args.push("--scenes", String(Math.min(30, body.scenes)));
         if (body.candidates && body.candidates > 1) args.push("--candidates", String(Math.min(4, Math.max(1, body.candidates))));
         if (body.candidatesOnly) args.push("--candidates-only");
         if (body.regenImages) args.push("--regen-images");

@@ -130,9 +130,13 @@ interface Config {
     contrast: number;
     brightness: number;
     bgmVolume: number;
+    sfxVolume?: number;
     bgmFadeSec: number;
+    sceneFadeSec?: number;
     narrationPadSec: number;
     loudnorm: boolean;
+    burnCaptions?: boolean;
+    generateMetadata?: boolean;
   };
   themes: Record<string, ThemeConfig>;
   runtime: {
@@ -375,6 +379,22 @@ function buildImagePrompt(
   };
 }
 
+function formatSrtTime(sec: number): string {
+  const ms = Math.max(0, Math.round(sec * 1000));
+  const h = Math.floor(ms / 3600000);
+  const m = Math.floor((ms % 3600000) / 60000);
+  const s = Math.floor((ms % 60000) / 1000);
+  const rem = ms % 1000;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")},${String(rem).padStart(3, "0")}`;
+}
+
+function formatChapterTime(sec: number): string {
+  const total = Math.max(0, Math.floor(sec));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
 function buildVideoFilter(
   motion: Motion,
   width: number,
@@ -385,6 +405,8 @@ function buildVideoFilter(
   saturation: number,
   contrast: number,
   brightness: number,
+  durationSec: number,
+  sceneFadeSec: number,
 ): string {
   const preW = Math.round(width * preScale);
   const preH = Math.round(height * preScale);
@@ -406,8 +428,12 @@ function buildVideoFilter(
 
   const yExpr = "ih/2-(ih/zoom/2)";
   const grade = `eq=saturation=${saturation.toFixed(2)}:contrast=${contrast.toFixed(2)}:brightness=${brightness.toFixed(2)}`;
+  const fade =
+    sceneFadeSec > 0 && durationSec > sceneFadeSec * 2.5
+      ? `,fade=t=in:st=0:d=${sceneFadeSec.toFixed(2)},fade=t=out:st=${(durationSec - sceneFadeSec).toFixed(2)}:d=${sceneFadeSec.toFixed(2)}`
+      : "";
 
-  return `${base},zoompan=z='${zExpr}':x='${xExpr}':y='${yExpr}':d=${frames}:s=${width}x${height}:fps=${fps},${grade}`;
+  return `${base},zoompan=z='${zExpr}':x='${xExpr}':y='${yExpr}':d=${frames}:s=${width}x${height}:fps=${fps},${grade}${fade}`;
 }
 
 function runPreflight(cfg: Config, paths: ProjectPaths): void {
@@ -465,13 +491,24 @@ function validateStoryboard(raw: unknown): Storyboard {
   return sb as Storyboard;
 }
 
-async function generateStoryboard(cfg: Config, paths: ProjectPaths, storyPrompt: string): Promise<void> {
+async function generateStoryboard(
+  cfg: Config,
+  paths: ProjectPaths,
+  storyPrompt: string,
+  opts?: { resolution?: string; theme?: string; targetScenes?: number },
+): Promise<void> {
   if (!existsSync(cfg.bins.llama)) throw new Error(`Missing ${cfg.bins.llama}`);
   if (!existsSync(cfg.llm.model)) throw new Error(`Missing LLM model ${cfg.llm.model}`);
   if (!existsSync(cfg.paths.storyboardSchema)) throw new Error(`Missing schema ${cfg.paths.storyboardSchema}`);
 
+  const resolution = opts?.resolution ?? "1080x1920";
+  const theme = opts?.theme ?? "forest";
+  const targetScenes = opts?.targetScenes ?? 6;
+
   const fullPrompt = [
-    "Return ONLY valid JSON matching the provided schema for a vertical 1080x1920 30fps short video storyboard.",
+    `Return ONLY valid JSON matching the provided schema for a ${resolution} 30fps kids story video storyboard.`,
+    `Theme: ${theme}. Create ${targetScenes} clear scenes with a wholesome story arc (hook, problem, tries, happy moral ending).`,
+    "Keep ONLY 1 character per scene visual_prompt so image generation stays consistent.",
     `Story idea: ${storyPrompt}`,
   ].join("\n\n");
 
@@ -570,11 +607,21 @@ async function main(): Promise<void> {
 
   try {
     const promptArg = getFlagValue("--prompt");
-    if (promptArg) {
+    const mergeOnly = Bun.argv.includes("--merge-only");
+    const resOverride = getFlagValue("--resolution") ?? undefined;
+    const themeFlag = getFlagValue("--theme") ?? undefined;
+    const scenesFlag = getFlagValue("--scenes");
+    const targetScenes = scenesFlag ? Math.max(2, Number.parseInt(scenesFlag, 10)) : undefined;
+
+    if (promptArg && !mergeOnly) {
       state.stage = "plan";
       state.message = "Generating storyboard via llama-cli...";
       writeState(paths.statePath, state);
-      await generateStoryboard(cfg, paths, promptArg);
+      await generateStoryboard(cfg, paths, promptArg, {
+        resolution: resOverride,
+        theme: themeFlag,
+        targetScenes,
+      });
       if (Bun.argv.includes("--plan-only")) {
         state.status = "done";
         state.stage = "done";
@@ -609,7 +656,7 @@ async function main(): Promise<void> {
     const candidatesOnly = Bun.argv.includes("--candidates-only");
     const forceImages = Bun.argv.includes("--regen-images");
 
-    const themeKey = (getFlagValue("--theme") ?? storyboard.theme)?.trim().toLowerCase();
+    const themeKey = (themeFlag ?? storyboard.theme)?.trim().toLowerCase();
     const theme = themeKey ? cfg.themes[themeKey] : undefined;
     if (themeKey && !theme) {
       console.warn(`[WARN] Unknown theme "${themeKey}" in config.json; using default video/audio settings.`);
@@ -618,10 +665,14 @@ async function main(): Promise<void> {
     const saturation = theme?.saturation ?? cfg.video.saturation;
     const contrast = theme?.contrast ?? cfg.video.contrast;
     const brightness = theme?.brightness ?? cfg.video.brightness;
+    const sceneFadeSec = cfg.video.sceneFadeSec ?? 0.25;
     const bgmPath = storyboard.bgm ?? theme?.bgm;
     const bgmVolume = theme?.bgmVolume ?? cfg.video.bgmVolume;
 
     const clipPaths: string[] = [];
+    const srtEntries: string[] = [];
+    const chapters: Array<{ time: string; label: string }> = [];
+    let cursorSec = 0;
 
     for (let idx = 0; idx < storyboard.scenes.length; idx++) {
       const scene = storyboard.scenes[idx]!;
@@ -632,6 +683,18 @@ async function main(): Promise<void> {
       const sceneBasePct = Math.round((idx / storyboard.scenes.length) * 90);
 
       state.currentScene = scene.id;
+
+      if (mergeOnly) {
+        if (existsSync(clipPath)) {
+          const clipDur = (await getMediaDurationSec(clipPath)) ?? scene.duration_sec;
+          clipPaths.push(clipPath);
+          chapters.push({ time: formatChapterTime(cursorSec), label: `Scene ${scene.id}` });
+          srtEntries.push(`${srtEntries.length + 1}\n${formatSrtTime(cursorSec)} --> ${formatSrtTime(cursorSec + clipDur)}\n${scene.narration}\n`);
+          cursorSec += clipDur;
+          state.completedScenes.push(scene.id);
+        }
+        continue;
+      }
 
       // Stage 2: Voiceover (TTS) first so timing matches real narration
       if (!existsSync(wavPath) && existsSync(cfg.bins.piper)) {
@@ -725,6 +788,8 @@ async function main(): Promise<void> {
         saturation,
         contrast,
         brightness,
+        duration,
+        sceneFadeSec,
       );
 
       state.stage = "vfx";
@@ -734,17 +799,36 @@ async function main(): Promise<void> {
       console.log(`\n[VFX] Building clip ${tag} (${duration.toFixed(2)}s, ${scene.motion}, sat=${saturation})...`);
 
       const ffmpegArgs = ["-y", "-loop", "1", "-i", imgPath];
-      if (existsSync(wavPath)) {
+      const hasWav = existsSync(wavPath);
+      const sfxPath = scene.sfx && existsSync(scene.sfx) ? scene.sfx : null;
+      if (hasWav) {
         ffmpegArgs.push("-i", wavPath);
       } else {
         ffmpegArgs.push("-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100");
+      }
+      if (sfxPath) {
+        ffmpegArgs.push("-i", sfxPath);
+      }
+
+      const sfxVol = (cfg.video.sfxVolume ?? 0.55).toFixed(2);
+      const padExpr = `apad=pad_dur=${cfg.video.narrationPadSec.toFixed(3)}`;
+
+      if (sfxPath) {
+        ffmpegArgs.push(
+          "-filter_complex",
+          `[1:a]${padExpr}[vox];[2:a]volume=${sfxVol}[sfx];[vox][sfx]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]`,
+          "-map",
+          "0:v",
+          "-map",
+          "[aout]",
+        );
+      } else {
+        ffmpegArgs.push("-af", padExpr);
       }
 
       ffmpegArgs.push(
         "-vf",
         vf,
-        "-af",
-        `apad=pad_dur=${cfg.video.narrationPadSec.toFixed(3)}`,
         "-t",
         duration.toFixed(3),
         "-r",
@@ -771,6 +855,10 @@ async function main(): Promise<void> {
       const ff = await runCmd(["ffmpeg", ...ffmpegArgs]);
       if (!ff.ok) throw new Error(`ffmpeg failed on scene ${tag}: ${ff.stderr}`);
       clipPaths.push(clipPath);
+      const actualDur = (await getMediaDurationSec(clipPath)) ?? duration;
+      chapters.push({ time: formatChapterTime(cursorSec), label: `Scene ${scene.id}` });
+      srtEntries.push(`${srtEntries.length + 1}\n${formatSrtTime(cursorSec)} --> ${formatSrtTime(cursorSec + actualDur)}\n${scene.narration}\n`);
+      cursorSec += actualDur;
       state.completedScenes.push(scene.id);
       state.progressPct = Math.round(((idx + 1) / storyboard.scenes.length) * 90);
       writeState(paths.statePath, state);
@@ -853,7 +941,7 @@ async function main(): Promise<void> {
           "-i",
           bgmPath!,
           "-filter_complex",
-          `[0:a]asplit=2[sc][vox];[1:a]atrim=0:${totalDur.toFixed(3)},asetpts=PTS-STARTPTS,volume=${bgmVolume}${fadeChain}[bgm];[bgm][sc]sidechaincompress=threshold=0.04:ratio=6:attack=40:release=320[ducked];[vox][ducked]amix=inputs=2:duration=first:dropout_transition=2${normChain}[aout]`,
+          `[0:a]asplit=2[sc][vox];[1:a]atrim=0:${totalDur.toFixed(3)},asetpts=PTS-STARTPTS,volume=${bgmVolume}${fadeChain}[bgm];[bgm][sc]sidechaincompress=threshold=0.06:ratio=3:attack=50:release=350[ducked];[vox][ducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0${normChain}[aout]`,
           "-map",
           "0:v",
           "-map",
@@ -889,6 +977,52 @@ async function main(): Promise<void> {
 
     const mux = await runCmd(["ffmpeg", ...muxArgs]);
     if (!mux.ok) throw new Error(`ffmpeg mux failed: ${mux.stderr}`);
+
+    // Write captions.srt, thumb.jpg, and metadata.json for YouTube upload
+    const stem = slugify(storyboard.title);
+    if (srtEntries.length > 0) {
+      await Bun.write(join(paths.outDir, `${stem}.srt`), srtEntries.join("\n"));
+    }
+
+    const firstImg = storyboard.scenes[0]
+      ? join(paths.scenesDir, `scene_${padId(storyboard.scenes[0].id)}.png`)
+      : null;
+    if (firstImg && existsSync(firstImg)) {
+      const thumbW = width >= height ? 1280 : 1080;
+      const thumbH = width >= height ? 720 : 1920;
+      await runCmd([
+        "ffmpeg",
+        "-y",
+        "-i",
+        firstImg,
+        "-vf",
+        `scale=${thumbW}:${thumbH}:force_original_aspect_ratio=increase,crop=${thumbW}:${thumbH},eq=saturation=${saturation.toFixed(2)}:contrast=${contrast.toFixed(2)}`,
+        "-frames:v",
+        "1",
+        "-q:v",
+        "3",
+        join(paths.outDir, `${stem}_thumb.jpg`),
+      ]);
+    }
+
+    if (cfg.video.generateMetadata !== false) {
+      const metadata = {
+        title: storyboard.title,
+        file: finalName,
+        captions: srtEntries.length > 0 ? `${stem}.srt` : null,
+        thumbnail: firstImg && existsSync(firstImg) ? `${stem}_thumb.jpg` : null,
+        resolution: storyboard.resolution,
+        fps: storyboard.fps,
+        theme: themeKey ?? "default",
+        duration_sec: Number(totalDur.toFixed(2)),
+        madeForKids: true,
+        chapters,
+        description: storyboard.scenes.map((s) => s.narration).join(" "),
+        tags: ["kids story", "bedtime story", "moral story", themeKey ?? "animation", "storytime"].filter(Boolean),
+        generatedAt: new Date().toISOString(),
+      };
+      await Bun.write(join(paths.outDir, "metadata.json"), JSON.stringify(metadata, null, 2) + "\n");
+    }
 
     state.status = "done";
     state.stage = "done";
