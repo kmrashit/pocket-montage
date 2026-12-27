@@ -560,9 +560,14 @@ async function generateStoryboard(
     .map((c) => `${c.id} (${c.name}: ${c.visual_lock ?? c.tone ?? "original animal character"})`)
     .join("; ");
 
+  const { width: resW, height: resH } = parseResolution(resolution);
+  const isShort = resH > resW;
   const fullPrompt = [
     `Return ONLY valid JSON matching the provided schema for a ${resolution} 30fps original animated animal kids story video storyboard.`,
     `Theme: ${theme}. Create ${targetScenes} clear scenes with a wholesome story arc (hook, gentle problem, playful tries, warm moral ending).`,
+    isShort
+      ? "YouTube Shorts limit: Keep total duration strictly UNDER 175 seconds (< 3 minutes). Use crisp 5-8s narration lines."
+      : "Use comfortable 6-10s narration lines.",
     'ALWAYS fill the top-level "attributes" object with SHORT, minimal phrases (3-7 words each) that lock consistency across ALL scenes: "art_style" (e.g. cozy storybook watercolor, soft daylight), "palette" (3 colors max), "setting" (main world), and "outfit" (EXACT single animal species + hoodie/cloak/bag colors, e.g. ginger fox kit, forest-green hoodie, tan pack).',
     castSummary
       ? `Original recurring cast you may use (max 1 character id per scene in "characters"): ${castSummary}.`
@@ -994,6 +999,12 @@ async function main(): Promise<void> {
       writeState(paths.statePath, state);
       console.log("\nNo scene clips were built. Add scene PNGs or configure sd-cli.");
       return;
+    }
+
+    if (height > width && cursorSec > 179) {
+      console.warn(
+        `[WARN] Portrait video duration is ${cursorSec.toFixed(1)}s (> 179s YouTube Shorts 3-min limit). Trim scenes or narration to qualify as a Short.`,
+      );
     }
 
     // Stage 5b: Concat clips + optional themed ducked BGM + YouTube loudnorm
