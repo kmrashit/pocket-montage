@@ -20,7 +20,7 @@ assets/sfx/*.mp3
 
 # Local private use-case plans & isolated story projects
 local/
-stories/
+/stories/
 
 # Secrets (Telegram bot token, chat ID)
 .env

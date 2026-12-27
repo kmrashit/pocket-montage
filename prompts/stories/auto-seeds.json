@@ -1,0 +1,37 @@
+[
+  {
+    "title": "The Lost Paper Lantern",
+    "theme": "peaceful",
+    "idea": "Follows {name} walking along a misty dusk forest path to return a glowing paper lantern to its hilltop tree, learning that small acts of kindness warm the whole woods."
+  },
+  {
+    "title": "Footsteps in the Morning Clover",
+    "theme": "forest",
+    "idea": "{name} follows tiny glowing dewdrop tracks through sunlit clover hills to discover a shy melody hiding inside a hollow oak, learning patience turns quiet moments into wonder."
+  },
+  {
+    "title": "The Rainy Day Umbrella",
+    "theme": "bedtime",
+    "idea": "During a gentle silver rain, {name} shares a cozy leaf umbrella along mossy stepping stones and discovers that sharing makes even rainy evenings feel bright."
+  },
+  {
+    "title": "Chasing the Golden Cloud",
+    "theme": "adventure",
+    "idea": "{name} climbs a winding meadow trail beneath drifting golden clouds to reach a quiet wooden bridge, learning that curiosity is best paired with gentle courage."
+  },
+  {
+    "title": "The Quiet Starry Hill",
+    "theme": "bedtime",
+    "idea": "As twilight settles over pine trees, {name} gathers fallen pinecones to build a tiny path home under the stars and learns to welcome calm rest after a busy day."
+  },
+  {
+    "title": "Bridge of Autumn Leaves",
+    "theme": "motivation",
+    "idea": "When a breeze scatters the stepping leaves across a shallow creek, {name} patiently places them back one by one, discovering that steady effort solves tricky problems."
+  },
+  {
+    "title": "The Midnight Wish Bell",
+    "theme": "newyear",
+    "idea": "Under a sky of soft golden lanterns and gentle snow flurries, {name} walks up the quiet bell hill to ring in the New Year and learns that every fresh start begins with a kind wish."
+  }
+]
