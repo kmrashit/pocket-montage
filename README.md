@@ -11,8 +11,8 @@ bun run ui                                 # Launch lightweight Bun dashboard (h
 bun run check                              # Preflight check: RAM, binaries, models, voices, themes
 bun run plan "your story idea here"        # Stage 1: generate work/storyboard.json via llama-cli
 bun run candidates 3                       # Optional: render 3 seeded PNGs per scene to pick the best
-bun run render --project episodes/<slug>   # Render an isolated episode (omit --project for legacy ./work)
-bun run export --project episodes/<slug>   # Copy finished outputs to /mnt/sdcard/Movies/pocket-montage/
+bun run render --project stories/<slug>    # Render an isolated story (omit --project for legacy ./work)
+bun run export --project stories/<slug>    # Copy finished outputs to /mnt/sdcard/Movies/pocket-montage/
 bun run clean                              # Clear legacy work/scenes and work/audio
 ```
 
@@ -22,7 +22,7 @@ bun run clean                              # Clear legacy work/scenes and work/a
 - **Candidate image picking:** Generate N seeded options (`--candidates 3 --candidates-only`), inspect `work/scenes/candidates/`, set `"candidate": N` per scene in `storyboard.json`, then run `bun run render`.
 - **Natural color preset + theme grading:** Configurable `image.stylePrefix`, `image.negativePrompt`, and FFmpeg `eq` (`saturation`, `contrast`, `brightness`).
 - **Themed BGM + per-scene SFX + ducking + YouTube loudness:** 9 themes in [config.json](./config.json) (`forest`, `peaceful`, `adventure`, `christmas`, `halloween`, `mystery`, `bedtime`, `motivation`, `epic`) backed by CC0 1.0 music beds in `assets/bgm/` and 10 CC0 SFX in `assets/sfx/` (`chime`, `sparkle`, `magic`, `page_flip`, `whoosh`, `pop`, `fanfare`, `jingle`, `riser`, `whip`). Automatically mixes per-scene `sfx`, BGM fade-in/out, `sidechaincompress` ducking, and `loudnorm=I=-16:TP=-1.5:LRA=11`.
-- **Upload bundle & fast re-merge:** Every render writes `<slug>.mp4`, `<slug>.srt` (synced to real WAV durations), `<slug>_thumb.jpg`, and `metadata.json` (`madeForKids`, chapters, description, tags). Run `bun run render --project episodes/<slug> --merge-only` (or click **Merge Only** in the UI) to re-assemble in seconds after tweaking theme/audio.
+- **Upload bundle & fast re-merge:** Every render writes `<slug>.mp4`, `<slug>.srt` (synced to real WAV durations), `<slug>_thumb.jpg`, and `metadata.json` (`madeForKids`, chapters, description, tags). Run `bun run render --project stories/<slug> --merge-only` (or click **Merge Only** in the UI) to re-assemble in seconds after tweaking theme/audio.
 - **Android export:** `bun run export` (override destination with `EXPORT_DIR`) copies finished renders to `/mnt/sdcard/Movies/pocket-montage/` for instant viewing/uploading in Gallery and YouTube.
 
 ## Configuration
@@ -30,7 +30,7 @@ bun run clean                              # Clear legacy work/scenes and work/a
 All tuning lives in [config.json](./config.json) (override path with `PM_CONFIG`):
 
 - **`llm`**: `LFM2.5-1.2B-Instruct-Q5_K_M.gguf`, `-lm mmap -fit off -c 2048 -t 4 -n 1024 -rea off -st`, grammar-constrained via [storyboard.schema.json](./storyboard.schema.json) (`-jf`).
-- **`image`**: `sdxs-512-tinySDdistilled_Q8_0.gguf` + `taesd.safetensors`, `--steps 1 --cfg-scale 1 -W 512 -H 512 -t 4 -s <seed>`.
+- **`image`**: `DreamShaper8_LCM_q8_0.gguf` + `taesd.safetensors`, `--sampling-method lcm --scheduler lcm --steps 4 --cfg-scale 1.5 -W 512 -H 512 -t 4 -s <seed>` with face-hidden animal views (`back`, `top`, `side_hoodie`, `over_shoulder`, `scenic`).
 - **`tts`**: Standalone `./bin/piper/piper` with per-speaker `.onnx` models (`narrator`: `en_US-lessac-medium`, `pip`: `en_US-amy-medium`, `buddy`: `en_US-ryan-medium`).
 - **`video`**: `libx264 -preset veryfast -crf 23`, CFR output, `apad` pause padding, `zoomPreScale: 1.25`, `loudnorm: true`.
 

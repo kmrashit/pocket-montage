@@ -54,7 +54,7 @@
     .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted-fg); display: inline-block; }
     .dot.live { background: var(--info); box-shadow: 0 0 0 3px rgba(59,130,246,.2); }
     .dot.ok { background: var(--ok); }
-    .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 14px 0; }
+    .metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin: 14px 0; }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; }
     .metric-label { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted-fg); display: flex; justify-content: space-between; align-items: center; }
     .metric-val { font-family: var(--mono); font-size: 18px; font-weight: 600; margin: 4px 0 6px; font-variant-numeric: tabular-nums; }
@@ -64,6 +64,7 @@
     .bar.blue > i { background: var(--info); }
     .bar.green > i { background: var(--ok); }
     .bar.warn > i { background: var(--warn); }
+    .bar.err > i { background: var(--err); }
     .banner { margin-bottom: 14px; border-color: rgba(59,130,246,.35); background: linear-gradient(180deg, rgba(59,130,246,.08), var(--card)); }
     .grid { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 14px; align-items: start; }
     .input, select { width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-size: 13px; outline: none; }
@@ -91,12 +92,12 @@
     .scene-card { border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--bg); margin-bottom: 10px; }
     .scene-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
     .scene-body { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 12px; align-items: start; }
-    .thumb { width: 120px; aspect-ratio: 1 / 1; border-radius: 6px; border: 1px solid var(--border); object-fit: cover; background: var(--muted); display: block; cursor: zoom-in; transition: border-color .12s; }
+    .thumb { width: 120px; max-height: 220px; border-radius: 6px; border: 1px solid var(--border); object-fit: contain; background: #050507; display: block; cursor: zoom-in; transition: border-color .12s; }
     .thumb:hover { border-color: var(--fg); }
-    .cands { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; margin-top: 10px; }
+    .cands { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 8px; margin-top: 10px; }
     .cand { border: 1px solid var(--border); border-radius: 6px; padding: 4px; background: var(--card); text-align: center; }
     .cand.picked { border-color: var(--ok); }
-    .cand img { width: 100%; aspect-ratio: 1/1; object-fit: cover; border-radius: 4px; display: block; margin-bottom: 4px; cursor: zoom-in; }
+    .cand img { width: 100%; max-height: 170px; object-fit: contain; background: #050507; border-radius: 4px; display: block; margin-bottom: 4px; cursor: zoom-in; }
     .cand img:hover { opacity: .9; }
     #imgModal { width: min(94vw, 760px); padding: 14px; }
     #imgModal img { width: 100%; max-height: 72vh; object-fit: contain; border-radius: 8px; background: #000; border: 1px solid var(--border); display: block; }
@@ -128,7 +129,8 @@
       <div class="row">
         <span class="badge idle" id="connBadge"><i class="dot" id="connDot"></i><span id="connText">Connecting</span></span>
         <button class="btn btn-sm" id="btnRefresh">Refresh</button>
-        <button class="btn btn-primary btn-sm" id="btnNew">+ New Episode</button>
+        <button class="btn btn-sm" id="btnNew">+ New Story</button>
+        <button class="btn btn-primary btn-sm" id="btnAutoMake">Auto-Make Video</button>
       </div>
     </header>
 
@@ -144,6 +146,12 @@
         <div class="metric-val" id="cpuVal">—</div>
         <div class="bar" id="cpuBar"><i style="width:0%"></i></div>
         <div class="metric-sub" id="cpuSub">load —</div>
+      </div>
+      <div class="card">
+        <div class="metric-label"><span>Thermal</span><span id="thermStatus" class="mono">—</span></div>
+        <div class="metric-val" id="thermVal">—</div>
+        <div class="bar" id="thermBar"><i style="width:0%"></i></div>
+        <div class="metric-sub" id="thermSub">batt — · skin —</div>
       </div>
       <div class="card">
         <div class="metric-label"><span>Disk</span><span id="diskPct" class="mono">—</span></div>
@@ -177,22 +185,66 @@
     <div class="grid">
       <aside class="card">
         <div class="row" style="justify-content:space-between;margin-bottom:8px">
-          <strong style="font-size:13px">Episodes</strong>
-          <span class="muted mono" id="epCount" style="font-size:11px">0 projects</span>
+          <strong style="font-size:13px">Stories</strong>
+          <span class="muted mono" id="epCount" style="font-size:11px">0 stories</span>
         </div>
-        <input class="input" id="searchInput" placeholder="Filter episodes..." />
+        <input class="input" id="searchInput" placeholder="Filter stories..." />
         <div class="ep-list" id="epList"></div>
       </aside>
 
       <main class="card" id="detailPane">
-        <div class="empty">Select an episode from the left to inspect scenes, preview media, download outputs, or start a render.</div>
+        <div class="empty">Select a story from the left to inspect scenes, preview media, download outputs, or click <strong>Auto-Make Video</strong>.</div>
       </main>
     </div>
   </div>
 
+  <dialog id="autoModal">
+    <form method="dialog" id="autoForm">
+      <h3 style="margin:0 0 6px;font-size:15px">Auto-Make New Video</h3>
+      <div class="muted" style="font-size:12px;margin-bottom:12px">Creates a new story folder, plans scenes with original hooded animal characters (back / top / side hoodie views), generates voiceover + DreamShaper images, and merges the final video automatically.</div>
+      <div class="field" style="margin-bottom:9px">
+        <label>Main Character</label>
+        <select name="characterId" id="autoCharacter">
+          <option value="">Auto-pick original animal</option>
+        </select>
+      </div>
+      <div class="row" style="margin-bottom:9px">
+        <div class="field" style="flex:1">
+          <label>Format</label>
+          <select name="resolution">
+            <option value="1080x1920" selected>1080x1920 (Shorts 9:16)</option>
+            <option value="1920x1080">1920x1080 (Full HD 16:9)</option>
+          </select>
+        </div>
+        <div class="field" style="flex:1">
+          <label>Theme</label>
+          <select name="theme" id="autoTheme">
+            <option value="peaceful">peaceful</option>
+          </select>
+        </div>
+      </div>
+      <div class="field" style="margin-bottom:9px">
+        <label>Target Length</label>
+        <select name="scenes">
+          <option value="6" selected>Short (~45s · 6 scenes)</option>
+          <option value="12">Full Story (~2 min · 12 scenes)</option>
+          <option value="18">Full Story (~3 min · 18 scenes)</option>
+        </select>
+      </div>
+      <div class="field" style="margin-bottom:9px">
+        <label>Story Idea (optional — leave blank for auto-generated idea)</label>
+        <textarea class="input" name="prompt" rows="3" placeholder="Optional: e.g. Moss finds a tiny paper lantern on a misty trail and carries it home under the stars."></textarea>
+      </div>
+      <div class="row" style="justify-content:flex-end;margin-top:12px">
+        <button class="btn btn-sm" type="button" id="btnCancelAuto">Cancel</button>
+        <button class="btn btn-primary btn-sm" type="submit">Start Making Video</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="newModal">
     <form method="dialog" id="newForm">
-      <h3 style="margin:0 0 12px;font-size:15px">New Episode</h3>
+      <h3 style="margin:0 0 12px;font-size:15px">New Story</h3>
       <div class="field" style="margin-bottom:9px">
         <label>Slug (folder name)</label>
         <input class="input mono" name="slug" placeholder="002-brave-little-lantern" required pattern="[a-z0-9][a-z0-9-_]*" />
@@ -217,6 +269,12 @@
         </div>
       </div>
       <div class="field" style="margin-bottom:9px">
+        <label>Main Character (face-hidden hoodie style)</label>
+        <select name="characterId" id="modalCharacter">
+          <option value="">All starter characters</option>
+        </select>
+      </div>
+      <div class="field" style="margin-bottom:9px">
         <label>Target Length</label>
         <select name="scenes">
           <option value="6" selected>Short (~45s · 6 scenes)</option>
@@ -226,7 +284,7 @@
       </div>
       <div class="field" style="margin-bottom:6px">
         <label>Story Idea (for auto-build)</label>
-        <textarea class="input" name="prompt" rows="3" placeholder="e.g. A curious little hedgehog finds a lost lantern in the snowy woods and learns kindness lights the way."></textarea>
+        <textarea class="input" name="prompt" rows="3" placeholder="e.g. A curious fox kit in a green hoodie finds a lost lantern in the snowy woods and learns kindness lights the way."></textarea>
       </div>
       <label class="chk"><input type="checkbox" name="autoBuild" /> Auto-plan all scenes, render &amp; merge final video now</label>
       <div class="row" style="justify-content:flex-end;margin-top:12px">
@@ -257,8 +315,9 @@
 
 <script>
 const $ = (id) => document.getElementById(id);
-let episodes = [];
+let stories = [];
 let themes = ["forest", "christmas", "halloween", "bedtime"];
+let characters = [];
 let selectedSlug = null;
 let selectedDetail = null;
 let activeTab = "overview";
@@ -314,6 +373,31 @@ function updateMetrics(m, job) {
     $("cpuBar").firstElementChild.style.width = Math.min(100, m.cpuPct) + "%";
     $("cpuSub").textContent = `load ${m.loadAvg}`;
 
+    if (m.thermal && m.thermal.cpuMaxC !== null) {
+      const tMax = m.thermal.cpuMaxC;
+      const tPct = Math.max(0, Math.min(100, Math.round(((tMax - 25) / 70) * 100)));
+      const tCls = tMax >= 82 ? "bar err" : tMax >= 70 ? "bar warn" : "bar green";
+      const tLbl = tMax >= 82 ? "HOT" : tMax >= 70 ? "WARM" : "COOL";
+      $("thermStatus").textContent = tLbl;
+      $("thermVal").textContent = `${tMax.toFixed(1)}°C`;
+      $("thermBar").className = tCls;
+      $("thermBar").firstElementChild.style.width = tPct + "%";
+      const parts = [];
+      if (m.thermal.battPct !== null) {
+        const chg = m.thermal.battStatus === "Charging" ? "⚡" : "";
+        parts.push(`${chg}${m.thermal.battPct}%`);
+      }
+      if (m.thermal.battC !== null) parts.push(`batt ${m.thermal.battC.toFixed(1)}°C`);
+      if (m.thermal.skinC !== null) parts.push(`skin ${m.thermal.skinC.toFixed(1)}°C`);
+      else if (m.thermal.gpuC !== null) parts.push(`gpu ${m.thermal.gpuC.toFixed(1)}°C`);
+      $("thermSub").textContent = parts.join(" · ") || "cpu thermal";
+    } else {
+      $("thermStatus").textContent = "N/A";
+      $("thermVal").textContent = "—";
+      $("thermBar").firstElementChild.style.width = "0%";
+      $("thermSub").textContent = "sensors unavailable";
+    }
+
     const dPct = m.diskTotalGB ? Math.round((m.diskUsedGB / m.diskTotalGB) * 100) : 0;
     $("diskPct").textContent = dPct + "%";
     $("diskVal").textContent = `${m.diskUsedGB} / ${m.diskTotalGB} GB`;
@@ -324,6 +408,8 @@ function updateMetrics(m, job) {
 
   const running = job && job.status === "running";
   $("activeBanner").style.display = running ? "block" : "none";
+  const autoBtn = $("btnAutoMake");
+  if (autoBtn) autoBtn.disabled = Boolean(running);
   if (running) {
     $("jobStage").textContent = (job.stage || "run").toUpperCase();
     $("jobVal").textContent = job.slug;
@@ -350,10 +436,10 @@ function updateMetrics(m, job) {
 
 function renderList() {
   const q = $("searchInput").value.trim().toLowerCase();
-  const filtered = episodes.filter((e) => !q || e.slug.toLowerCase().includes(q) || (e.title || "").toLowerCase().includes(q));
-  $("epCount").textContent = `${filtered.length} project${filtered.length === 1 ? "" : "s"}`;
+  const filtered = stories.filter((e) => !q || e.slug.toLowerCase().includes(q) || (e.title || "").toLowerCase().includes(q));
+  $("epCount").textContent = `${filtered.length} stor${filtered.length === 1 ? "y" : "ies"}`;
   if (!filtered.length) {
-    $("epList").innerHTML = `<div class="empty" style="padding:18px">No matching episodes.</div>`;
+    $("epList").innerHTML = `<div class="empty" style="padding:18px">No matching stories.</div>`;
     return;
   }
   $("epList").innerHTML = filtered.map((e) => {
@@ -378,14 +464,14 @@ function renderList() {
     `;
   }).join("");
   document.querySelectorAll(".ep-item").forEach((el) => {
-    el.addEventListener("click", () => selectEpisode(el.dataset.slug));
+    el.addEventListener("click", () => selectStory(el.dataset.slug));
   });
 }
 
 function renderDetail() {
   const pane = $("detailPane");
   if (!selectedDetail) {
-    pane.innerHTML = `<div class="empty">Select an episode from the left to inspect scenes, preview media, download outputs, or start a render.</div>`;
+    pane.innerHTML = `<div class="empty">Select a story from the left to inspect scenes, preview media, download outputs, or click <strong>Auto-Make Video</strong>.</div>`;
     return;
   }
   const d = selectedDetail;
@@ -403,8 +489,8 @@ function renderDetail() {
         <div class="field">
           <label>Candidates / scene</label>
           <select id="runCand">
-            <option value="1">1 (fast)</option>
-            <option value="2" selected>2 options</option>
+            <option value="1" selected>1 (fast)</option>
+            <option value="2">2 options</option>
             <option value="3">3 options</option>
             <option value="4">4 options</option>
           </select>
@@ -423,8 +509,8 @@ function renderDetail() {
 
       ${primaryVideo ? `
         <div class="video-box">
-          <video controls preload="metadata" src="/api/episodes/${esc(d.slug)}/file/out/${esc(primaryVideo.name)}?v=${primaryVideo.mtimeMs}">
-            ${primarySrt ? `<track kind="subtitles" srclang="en" label="English" src="/api/episodes/${esc(d.slug)}/file/out/${esc(primarySrt.name)}?vtt=1&v=${primarySrt.mtimeMs}" default />` : ""}
+          <video controls preload="metadata" src="/api/stories/${esc(d.slug)}/file/out/${esc(primaryVideo.name)}?v=${primaryVideo.mtimeMs}">
+            ${primarySrt ? `<track kind="subtitles" srclang="en" label="English" src="/api/stories/${esc(d.slug)}/file/out/${esc(primarySrt.name)}?vtt=1&v=${primarySrt.mtimeMs}" default />` : ""}
           </video>
         </div>
       ` : `<div class="empty section">No rendered video yet. Click <strong>Build Full Video</strong> to generate.</div>`}
@@ -432,7 +518,7 @@ function renderDetail() {
       ${d.cast && d.cast.length ? `
         <div class="section">
           <div class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;margin-bottom:6px">Cast (${d.cast.length})</div>
-          <div class="row">${d.cast.map((c) => `<span class="badge">${esc(c.name)}${c.voice?.speaker ? ` · ${esc(c.voice.speaker)}` : ""}</span>`).join("")}</div>
+          <div class="row">${d.cast.map((c) => `<span class="badge">${esc(c.name)}${c.species ? ` · ${esc(c.species)}` : c.voice?.speaker ? ` · ${esc(c.voice.speaker)}` : ""}</span>`).join("")}</div>
         </div>
       ` : ""}
 
@@ -447,13 +533,13 @@ function renderDetail() {
               <span class="mono">${esc(f.name)}</span>
               <div class="row">
                 <span class="muted mono">${fmtBytes(f.size)}</span>
-                <a class="btn btn-sm" href="/api/episodes/${esc(d.slug)}/file/out/${esc(f.name)}?download=1">Download</a>
+                <a class="btn btn-sm" href="/api/stories/${esc(d.slug)}/file/out/${esc(f.name)}?download=1">Download</a>
               </div>
             </div>
           `).join("")}
           <div class="file-row">
             <span class="mono">storyboard.json</span>
-            <a class="btn btn-sm" href="/api/episodes/${esc(d.slug)}/file/storyboard.json?download=1">Download</a>
+            <a class="btn btn-sm" href="/api/stories/${esc(d.slug)}/file/storyboard.json?download=1">Download</a>
           </div>
         </div>
       </div>
@@ -466,27 +552,31 @@ function renderDetail() {
       const img = d.sceneImages.find((f) => f === `scene_${tag}.png`);
       const wav = d.audioFiles.find((f) => f === `scene_${tag}.wav`);
       const cands = d.candidates.filter((f) => f.startsWith(`scene_${tag}_c`));
-      const mainUrl = img ? `/api/episodes/${esc(d.slug)}/file/scenes/${esc(img)}?v=${Date.now()}` : "";
+      const mainUrl = img ? `/api/stories/${esc(d.slug)}/file/scenes/${esc(img)}?v=${Date.now()}` : "";
       let mainIdx = -1;
       if (img) {
         mainIdx = previewList.length;
         previewList.push({
           title: `Scene #${tag} (current)`,
-          url: `/api/episodes/${d.slug}/file/scenes/${img}?v=${Date.now()}`,
-          downloadUrl: `/api/episodes/${d.slug}/file/scenes/${img}?download=1`,
+          url: `/api/stories/${d.slug}/file/scenes/${img}?v=${Date.now()}`,
+          downloadUrl: `/api/stories/${d.slug}/file/scenes/${img}?download=1`,
           desc: s.visual_prompt,
           sceneId: s.id,
           candidate: null,
         });
       }
+      const isPan = s.motion === "pan_left" || s.motion === "pan_right";
+      const [rw, rh] = String(d.storyboard?.resolution || "1080x1920").split("x").map(Number);
+      const targetDim = rh > rw ? (isPan ? "448×640" : "384×640") : rw > rh ? (isPan ? "704×384" : "640×384") : "512×512";
       return `
         <div class="scene-card">
           <div class="scene-head">
             <div class="row">
               <strong class="mono">#${tag}</strong>
               ${s.speaker ? `<span class="badge">${esc(s.speaker)}</span>` : ""}
+              ${s.view ? `<span class="badge">${esc(s.view)}</span>` : ""}
               <span class="badge">${esc(s.motion)}</span>
-              <span class="muted mono" style="font-size:11px">${s.duration_sec}s${s.seed !== undefined ? ` · seed ${s.seed}` : ""}</span>
+              <span class="muted mono" style="font-size:11px">${targetDim} · ${s.duration_sec}s${s.seed !== undefined ? ` · seed ${s.seed}` : ""}</span>
             </div>
             <div class="row">
               ${s.candidate ? `<span class="badge done">picked #${s.candidate}</span>` : ""}
@@ -499,22 +589,30 @@ function renderDetail() {
               <div style="margin-bottom:4px">${esc(s.narration)}</div>
               <div class="muted" style="font-size:11.5px">${esc(s.visual_prompt)}</div>
               <details style="margin-top:6px">
-                <summary class="muted" style="font-size:11px;cursor:pointer">Edit prompt &amp; seed</summary>
+                <summary class="muted" style="font-size:11px;cursor:pointer">Edit prompt, view &amp; seed</summary>
                 <div style="margin-top:6px;display:flex;flex-direction:column;gap:6px">
                   <textarea class="input" rows="2" id="prompt_${s.id}" style="font-size:12px">${esc(s.visual_prompt)}</textarea>
                   <div class="row">
+                    <select id="view_${s.id}" style="max-width:170px;font-size:12px">
+                      <option value="">auto view</option>
+                      <option value="back" ${s.view === "back" ? "selected" : ""}>back view (hoodie)</option>
+                      <option value="top" ${s.view === "top" ? "selected" : ""}>top-down overhead</option>
+                      <option value="side_hoodie" ${s.view === "side_hoodie" ? "selected" : ""}>side hoodie profile</option>
+                      <option value="over_shoulder" ${s.view === "over_shoulder" ? "selected" : ""}>over-the-shoulder</option>
+                      <option value="scenic" ${s.view === "scenic" ? "selected" : ""}>scenic only</option>
+                    </select>
                     <input class="input mono" id="seed_${s.id}" type="number" placeholder="auto new seed" style="max-width:150px;font-size:12px" />
                     <button class="btn btn-primary btn-sm" data-regen-edit="${s.id}" ${anyRunning ? "disabled" : ""}>Save &amp; Re-render</button>
                   </div>
                 </div>
               </details>
-              ${wav ? `<audio controls preload="none" src="/api/episodes/${esc(d.slug)}/file/audio/${esc(wav)}"></audio>` : ""}
+              ${wav ? `<audio controls preload="none" src="/api/stories/${esc(d.slug)}/file/audio/${esc(wav)}"></audio>` : ""}
               ${cands.length ? `
                 <div class="cands">
                   ${cands.map((cf) => {
                     const num = Number((cf.match(/_c(\d+)\.png$/) || [])[1] || 0);
                     const cIdx = previewList.length;
-                    const cUrl = `/api/episodes/${d.slug}/file/scenes/candidates/${cf}`;
+                    const cUrl = `/api/stories/${d.slug}/file/scenes/candidates/${cf}`;
                     previewList.push({
                       title: `Scene #${tag} · Candidate #${num}${s.candidate === num ? " (selected)" : ""}`,
                       url: cUrl,
@@ -570,7 +668,7 @@ function renderDetail() {
           <button class="tab ${activeTab === "scenes" ? "active" : ""}" data-tab="scenes">Scenes</button>
           <button class="tab ${activeTab === "logs" ? "active" : ""}" data-tab="logs">Logs</button>
         </div>
-        <button class="btn btn-danger btn-sm" id="btnDeleteEp" ${isThisRunning ? "disabled" : ""} title="Delete episode">Delete</button>
+        <button class="btn btn-danger btn-sm" id="btnDeleteEp" ${isThisRunning ? "disabled" : ""} title="Delete story">Delete</button>
       </div>
     </div>
     ${body}
@@ -582,9 +680,9 @@ function renderDetail() {
   const mergeBtn = $("btnMerge");
   if (mergeBtn) mergeBtn.addEventListener("click", () => startRender(true));
   const expBtn = $("btnExport");
-  if (expBtn) expBtn.addEventListener("click", exportEpisode);
+  if (expBtn) expBtn.addEventListener("click", exportStory);
   const delBtn = $("btnDeleteEp");
-  if (delBtn) delBtn.addEventListener("click", deleteEpisode);
+  if (delBtn) delBtn.addEventListener("click", deleteStory);
   const clearBtn = $("btnClearLog");
   if (clearBtn) clearBtn.addEventListener("click", () => { lastLogs = []; $("liveLog").textContent = "(cleared)"; });
   pane.querySelectorAll("[data-cand]").forEach((b) => b.addEventListener("click", () => pickCandidate(Number(b.dataset.scene), Number(b.dataset.cand))));
@@ -593,23 +691,33 @@ function renderDetail() {
   pane.querySelectorAll("[data-preview]").forEach((el) => el.addEventListener("click", () => openPreview(Number(el.dataset.preview))));
 }
 
-async function fetchEpisodes() {
-  const res = await fetch("/api/episodes");
+async function fetchStories() {
+  const res = await fetch("/api/stories");
   const data = await res.json();
-  episodes = data.episodes || [];
+  stories = data.stories || [];
   if (Array.isArray(data.themes) && data.themes.length) {
     themes = data.themes;
-    $("modalTheme").innerHTML = themes.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join("");
+    const themeHtml = themes.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join("");
+    $("modalTheme").innerHTML = themeHtml;
+    $("autoTheme").innerHTML = themeHtml;
+    if (themes.includes("peaceful")) $("autoTheme").value = "peaceful";
   }
-  if (!selectedSlug && episodes.length) selectedSlug = episodes[0].slug;
+  if (Array.isArray(data.characters)) {
+    characters = data.characters;
+    const charOpts = characters.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}${c.species ? ` (${esc(c.species)})` : ""}</option>`).join("");
+    $("autoCharacter").innerHTML = `<option value="">Auto-pick original animal</option>${charOpts}`;
+    $("modalCharacter").innerHTML = `<option value="">All starter characters</option>${charOpts}`;
+  }
+  if (data.job) updateMetrics(null, data.job);
+  if (!selectedSlug && stories.length) selectedSlug = stories[0].slug;
   renderList();
-  if (selectedSlug) await selectEpisode(selectedSlug, true);
+  if (selectedSlug) await selectStory(selectedSlug, true);
 }
 
-async function selectEpisode(slug, quiet = false) {
+async function selectStory(slug, quiet = false) {
   selectedSlug = slug;
   renderList();
-  const res = await fetch(`/api/episodes/${encodeURIComponent(slug)}`);
+  const res = await fetch(`/api/stories/${encodeURIComponent(slug)}`);
   if (!res.ok) return;
   selectedDetail = await res.json();
   if (!quiet && selectedDetail.logs?.length) lastLogs = selectedDetail.logs;
@@ -626,7 +734,7 @@ async function startRender(mergeOnly = false) {
         regenImages: $("runRegen").checked,
         theme: $("runTheme").value || undefined,
       };
-  const res = await fetch(`/api/episodes/${encodeURIComponent(selectedSlug)}/render`, {
+  const res = await fetch(`/api/stories/${encodeURIComponent(selectedSlug)}/render`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -645,28 +753,28 @@ async function stopRender() {
   toast(data.ok ? "Stopping render..." : (data.error || "No active job"));
 }
 
-async function exportEpisode() {
-  const res = await fetch(`/api/episodes/${encodeURIComponent(selectedSlug)}/export`, { method: "POST" });
+async function exportStory() {
+  const res = await fetch(`/api/stories/${encodeURIComponent(selectedSlug)}/export`, { method: "POST" });
   const data = await res.json();
   toast(res.ok ? `Exported to Android Movies` : (data.error || "Export failed"));
 }
 
-async function deleteEpisode() {
+async function deleteStory() {
   if (!selectedSlug) return;
   const label = selectedDetail?.storyboard?.title || selectedSlug;
   if (!confirm(`Delete "${label}" (${selectedSlug}) and all its scenes, audio, and videos? This cannot be undone.`)) return;
-  const res = await fetch(`/api/episodes/${encodeURIComponent(selectedSlug)}`, { method: "DELETE" });
+  const res = await fetch(`/api/stories/${encodeURIComponent(selectedSlug)}`, { method: "DELETE" });
   const data = await res.json();
   if (!res.ok) { toast(data.error || "Delete failed"); return; }
   toast(`Deleted ${selectedSlug}`);
   selectedSlug = null;
   selectedDetail = null;
-  await fetchEpisodes();
+  await fetchStories();
   if (!selectedSlug) renderDetail();
 }
 
 async function pickCandidate(sceneId, candidate) {
-  const res = await fetch(`/api/episodes/${encodeURIComponent(selectedSlug)}/pick`, {
+  const res = await fetch(`/api/stories/${encodeURIComponent(selectedSlug)}/pick`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ sceneId, candidate }),
@@ -674,7 +782,7 @@ async function pickCandidate(sceneId, candidate) {
   const data = await res.json();
   if (!res.ok) { toast(data.error || "Pick failed"); return; }
   toast(`Scene ${sceneId} -> candidate #${candidate}`);
-  await selectEpisode(selectedSlug, true);
+  await selectStory(selectedSlug, true);
 }
 
 async function regenScene(sceneId, withEdits) {
@@ -683,10 +791,12 @@ async function regenScene(sceneId, withEdits) {
   if (withEdits) {
     const pEl = $(`prompt_${sceneId}`);
     const sEl = $(`seed_${sceneId}`);
+    const vEl = $(`view_${sceneId}`);
     if (pEl && pEl.value.trim()) payload.prompt = pEl.value.trim();
     if (sEl && sEl.value.trim()) payload.seed = Number(sEl.value.trim());
+    if (vEl && vEl.value) payload.view = vEl.value;
   }
-  const res = await fetch(`/api/episodes/${encodeURIComponent(selectedSlug)}/regen-scene`, {
+  const res = await fetch(`/api/stories/${encodeURIComponent(selectedSlug)}/regen-scene`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -708,9 +818,10 @@ function connectStream() {
     const msg = JSON.parse(ev.data);
     if (msg.logs && Array.isArray(msg.logs)) lastLogs = msg.logs;
     const prevRunning = currentJob?.status === "running";
+    const nowRunning = msg.job?.status === "running";
     updateMetrics(msg.metrics, msg.job);
-    if (prevRunning && msg.job?.status !== "running") {
-      fetchEpisodes();
+    if (prevRunning !== nowRunning) {
+      fetchStories();
     } else {
       renderList();
     }
@@ -755,16 +866,45 @@ document.addEventListener("keydown", (e) => {
 });
 
 $("searchInput").addEventListener("input", renderList);
-$("btnRefresh").addEventListener("click", () => { fetchEpisodes(); toast("Refreshed"); });
+$("btnRefresh").addEventListener("click", () => { fetchStories(); toast("Refreshed"); });
 $("btnStop").addEventListener("click", stopRender);
 $("btnNew").addEventListener("click", () => $("newModal").showModal());
 $("btnCancelModal").addEventListener("click", () => $("newModal").close());
+$("btnAutoMake").addEventListener("click", () => $("autoModal").showModal());
+$("btnCancelAuto").addEventListener("click", () => $("autoModal").close());
+$("autoForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const raw = Object.fromEntries(fd.entries());
+  const res = await fetch("/api/stories/auto", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      characterId: raw.characterId || undefined,
+      resolution: raw.resolution,
+      theme: raw.theme,
+      scenes: Number(raw.scenes || 6),
+      prompt: String(raw.prompt || "").trim() || undefined,
+      candidates: 1,
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok) { toast(data.error || "Auto-make failed"); return; }
+  $("autoModal").close();
+  e.target.reset();
+  selectedSlug = data.slug;
+  activeTab = "logs";
+  lastLogs = [`[UI] Auto-created ${data.slug} (${data.title}) and started full pipeline...`];
+  toast(`Auto-making ${data.title}...`);
+  await fetchStories();
+  renderDetail();
+});
 $("newForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const fd = new FormData(e.target);
   const raw = Object.fromEntries(fd.entries());
   const autoBuild = fd.get("autoBuild") === "on";
-  const res = await fetch("/api/episodes", {
+  const res = await fetch("/api/stories", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -772,6 +912,8 @@ $("newForm").addEventListener("submit", async (e) => {
       title: raw.title,
       resolution: raw.resolution,
       theme: raw.theme,
+      characterId: raw.characterId || undefined,
+      idea: String(raw.prompt || "").trim() || undefined,
     }),
   });
   const data = await res.json();
@@ -779,16 +921,17 @@ $("newForm").addEventListener("submit", async (e) => {
   $("newModal").close();
   e.target.reset();
   selectedSlug = data.slug;
-  await fetchEpisodes();
+  await fetchStories();
   if (autoBuild && String(raw.prompt || "").trim()) {
-    const r = await fetch(`/api/episodes/${encodeURIComponent(data.slug)}/render`, {
+    const r = await fetch(`/api/stories/${encodeURIComponent(data.slug)}/render`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         prompt: String(raw.prompt).trim(),
         resolution: raw.resolution,
         theme: raw.theme,
-        scenes: Number(raw.scenes || 12),
+        scenes: Number(raw.scenes || 6),
+        candidates: 1,
       }),
     });
     if (r.ok) {
@@ -803,7 +946,7 @@ $("newForm").addEventListener("submit", async (e) => {
   toast(`Created ${data.slug}`);
 });
 
-fetchEpisodes();
+fetchStories();
 connectStream();
 </script>
 </body>

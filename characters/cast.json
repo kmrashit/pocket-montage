@@ -1,0 +1,79 @@
+{
+  "characters": {
+    "moss": {
+      "id": "moss",
+      "name": "Moss",
+      "species": "fox kit",
+      "visual_lock": "small ginger fox kit wearing an oversized forest-green knit hoodie with the hood pulled up over the head, tiny tan canvas backpack, fluffy orange tail tip peeking below the hoodie hem",
+      "negative_prompt": "front view, facing camera, visible face, eyes, pupils, snout, nose, mouth, portrait, looking at viewer, human, toddler, child face, creepy, uncanny valley, deformed, ugly, scary, dark, neon, text, watermark, multiple animals",
+      "seed_base": 7100,
+      "tone": "warm, curious, upbeat, short friendly sentences",
+      "catchphrase": "One cozy step at a time!",
+      "voice": {
+        "speaker": "boy_2",
+        "lengthScale": 1.0,
+        "pitch": 1.18
+      }
+    },
+    "clover": {
+      "id": "clover",
+      "name": "Clover",
+      "species": "bunny",
+      "visual_lock": "fluffy cream bunny wearing an oversized dusty-blue pullover hoodie with the deep hood raised, long floppy ears resting down behind the hood, small woven satchel strap across the back",
+      "negative_prompt": "front view, facing camera, visible face, eyes, pupils, nose, mouth, portrait, looking at viewer, human, toddler, child face, creepy, uncanny valley, deformed, ugly, scary, dark, neon, text, watermark, multiple animals",
+      "seed_base": 7200,
+      "tone": "gentle, cheerful, kind, playful cadence",
+      "catchphrase": "Let's check just around the bend!",
+      "voice": {
+        "speaker": "girl_1",
+        "lengthScale": 0.98,
+        "pitch": 1.24
+      }
+    },
+    "bramble": {
+      "id": "bramble",
+      "name": "Bramble",
+      "species": "hedgehog",
+      "visual_lock": "tiny chestnut hedgehog wearing an oversized mustard-yellow hooded rain poncho with the hood pulled low, little brown lace-up boots, small rolled blanket tied across the back",
+      "negative_prompt": "front view, facing camera, visible face, eyes, pupils, snout, nose, mouth, portrait, looking at viewer, human, toddler, child face, creepy, uncanny valley, deformed, ugly, scary, dark, neon, text, watermark, multiple animals",
+      "seed_base": 7300,
+      "tone": "brave, thoughtful, cozy, encouraging",
+      "catchphrase": "Small paws can do big things!",
+      "voice": {
+        "speaker": "boy_1",
+        "lengthScale": 0.96,
+        "pitch": 1.26
+      }
+    },
+    "willow": {
+      "id": "willow",
+      "name": "Willow",
+      "species": "owl",
+      "visual_lock": "gentle slate-blue owl wearing a cozy burgundy wool hooded cloak with the hood draped forward, warm brass lantern resting beside the feet, layered feathered wings tucked neatly",
+      "negative_prompt": "front view, facing camera, visible face, eyes, pupils, beak close-up, portrait, looking at viewer, human, toddler, creepy, uncanny valley, deformed, ugly, scary, dark, neon, text, watermark, multiple animals",
+      "seed_base": 7400,
+      "tone": "calm, wise, comforting, gentle storytelling warmth",
+      "catchphrase": "Listen closely to the quiet breeze.",
+      "voice": {
+        "speaker": "narrator_m",
+        "lengthScale": 1.06,
+        "pitch": 1.0
+      }
+    },
+    "maple": {
+      "id": "maple",
+      "name": "Maple",
+      "species": "kitten",
+      "visual_lock": "small calico kitten wearing an oversized sage-green fleece hoodie with the hood pulled up and a chunky cream knitted scarf wrapped around the neck, curled tail peeking beneath the hem",
+      "negative_prompt": "front view, facing camera, visible face, eyes, pupils, whiskers close-up, nose, mouth, portrait, looking at viewer, human, toddler, child face, creepy, uncanny valley, deformed, ugly, scary, dark, neon, text, watermark, multiple animals",
+      "seed_base": 7500,
+      "tone": "sweet, imaginative, soft, wonder-filled",
+      "catchphrase": "What a soft little surprise!",
+      "voice": {
+        "speaker": "girl_2",
+        "lengthScale": 0.97,
+        "pitch": 1.28
+      }
+    }
+  }
+}

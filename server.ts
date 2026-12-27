@@ -4,13 +4,77 @@ import { basename, extname, join, resolve } from "path";
 const PORT = Number(process.env.PM_PORT ?? 3456);
 const HOST = process.env.PM_HOST ?? "0.0.0.0";
 const ROOT = process.cwd();
-const EPISODES_DIR = join(ROOT, "episodes");
+const STORIES_DIR = join(ROOT, "stories");
+const DEFAULT_CAST_PATH = join(ROOT, "characters", "cast.json");
 const UI_PATH = join(ROOT, "ui", "index.html");
 const CONFIG_PATH = process.env.PM_CONFIG ?? join(ROOT, "config.json");
 const SLUG_RE = /^[a-z0-9][a-z0-9-_]*$/;
 
+type CameraView = "back" | "top" | "side_hoodie" | "over_shoulder" | "scenic";
+
+const FACE_HIDDEN_VIEWS: Record<Exclude<CameraView, "scenic">, string> = {
+  back: "rear back view seen from behind, facing away into the distance, oversized hood pulled up covering back of head",
+  top: "top-down overhead bird's-eye view looking straight down from directly above, rounded hood and shoulders seen from above",
+  side_hoodie: "distant side profile view wearing an oversized raised hoodie covering the head, chin tucked away toward the scenery",
+  over_shoulder: "over-the-shoulder rear three-quarter view looking past the raised hoodie toward the glowing landscape ahead",
+};
+
+const AUTO_VIEW_CYCLE: Array<Exclude<CameraView, "scenic">> = ["back", "side_hoodie", "top", "over_shoulder"];
+const FACE_HIDDEN_NEG = "front view, facing camera, visible face, eyes, pupils, snout, nose, mouth, close-up face, portrait, looking at viewer";
+
+const AUTO_STORY_SEEDS = [
+  {
+    title: "The Lost Paper Lantern",
+    theme: "peaceful",
+    idea: "Follows {name} walking along a misty dusk forest path to return a glowing paper lantern to its hilltop tree, learning that small acts of kindness warm the whole woods.",
+  },
+  {
+    title: "Footsteps in the Morning Clover",
+    theme: "forest",
+    idea: "{name} follows tiny glowing dewdrop tracks through sunlit clover hills to discover a shy melody hiding inside a hollow oak, learning patience turns quiet moments into wonder.",
+  },
+  {
+    title: "The Rainy Day Umbrella",
+    theme: "bedtime",
+    idea: "During a gentle silver rain, {name} shares a cozy leaf umbrella along mossy stepping stones and discovers that sharing makes even rainy evenings feel bright.",
+  },
+  {
+    title: "Chasing the Golden Cloud",
+    theme: "adventure",
+    idea: "{name} climbs a winding meadow trail beneath drifting golden clouds to reach a quiet wooden bridge, learning that curiosity is best paired with gentle courage.",
+  },
+  {
+    title: "The Quiet Starry Hill",
+    theme: "bedtime",
+    idea: "As twilight settles over pine trees, {name} gathers fallen pinecones to build a tiny path home under the stars and learns to welcome calm rest after a busy day.",
+  },
+  {
+    title: "Bridge of Autumn Leaves",
+    theme: "motivation",
+    idea: "When a breeze scatters the stepping leaves across a shallow creek, {name} patiently places them back one by one, discovering that steady effort solves tricky problems.",
+  },
+];
+
+interface CastMember {
+  id: string;
+  name: string;
+  species?: string;
+  visual_lock?: string;
+  negative_prompt?: string;
+  seed_base?: number;
+  tone?: string;
+  catchphrase?: string;
+  voice?: {
+    speaker?: string;
+    model?: string;
+    lengthScale?: number;
+    pitch?: number;
+  };
+}
+
 interface ActiveJob {
   slug: string;
+  kind: "render" | "regen-scene";
   pid: number;
   status: "running" | "done" | "error" | "stopped";
   stage: string;
@@ -22,18 +86,26 @@ interface ActiveJob {
 }
 
 let activeJob: ActiveJob | null = null;
-const episodeLogs = new Map<string, string[]>();
+const storyLogs = new Map<string, string[]>();
 let prevCpu: { idle: number; total: number } | null = null;
 
-function appendLog(slug: string, line: string): void {
-  const clean = line.replace(/\r/g, "").trimEnd();
+function stripAnsi(line: string): string {
+  return line.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+}
+
+function appendLog(slug: string, line: string, replaceLast = false): void {
+  const clean = stripAnsi(line).trimEnd();
   if (!clean) return;
-  let arr = episodeLogs.get(slug);
+  let arr = storyLogs.get(slug);
   if (!arr) {
     arr = [];
-    episodeLogs.set(slug, arr);
+    storyLogs.set(slug, arr);
   }
-  arr.push(clean);
+  if (replaceLast && arr.length > 0) {
+    arr[arr.length - 1] = clean;
+  } else {
+    arr.push(clean);
+  }
   if (arr.length > 250) arr.splice(0, arr.length - 250);
 }
 
@@ -44,6 +116,19 @@ function readJson<T>(path: string): T | null {
   } catch {
     return null;
   }
+}
+
+function loadCastMap(storyCastPath?: string | null): Record<string, CastMember> {
+  const readCast = (p?: string | null): Record<string, CastMember> => {
+    if (!p || !existsSync(p)) return {};
+    const raw = readJson<{ characters?: Record<string, CastMember> } | Record<string, CastMember>>(p);
+    if (!raw || typeof raw !== "object") return {};
+    if ("characters" in raw && raw.characters && typeof raw.characters === "object") {
+      return raw.characters as Record<string, CastMember>;
+    }
+    return raw as Record<string, CastMember>;
+  };
+  return { ...readCast(DEFAULT_CAST_PATH), ...readCast(storyCastPath) };
 }
 
 function dirSize(dir: string): number {
@@ -103,6 +188,23 @@ function getDiskStats(): { diskTotalGB: number; diskUsedGB: number; diskFreeGB: 
   }
 }
 
+function getProcStats(pid: number): { pid: number; comm: string; rssMB: number; cpuPct: number } | null {
+  try {
+    const res = Bun.spawnSync(["ps", "-o", "pid=,rss=,pcpu=,comm=", "-p", String(pid)]);
+    const line = res.stdout.toString().trim().split("\n").filter(Boolean).pop();
+    if (!line) return null;
+    const parts = line.trim().split(/\s+/);
+    return {
+      pid: Number(parts[0] ?? 0),
+      rssMB: Math.round(Number(parts[1] ?? 0) / 1024),
+      cpuPct: Math.round(Number(parts[2] ?? 0)),
+      comm: parts[3] ?? "proc",
+    };
+  } catch {
+    return null;
+  }
+}
+
 function getActiveChild(parentPid: number): { pid: number; comm: string; rssMB: number; cpuPct: number } | null {
   try {
     const res = Bun.spawnSync(["ps", "-o", "pid=,rss=,pcpu=,comm=", "--ppid", String(parentPid)]);
@@ -118,6 +220,77 @@ function getActiveChild(parentPid: number): { pid: number; comm: string; rssMB: 
   } catch {
     return null;
   }
+}
+
+function getThermalStats(): {
+  cpuMaxC: number | null;
+  cpuGoldC: number | null;
+  cpuSilverC: number | null;
+  gpuC: number | null;
+  battC: number | null;
+  battPct: number | null;
+  battStatus: string | null;
+  skinC: number | null;
+} {
+  let cpuGoldC: number | null = null;
+  let cpuSilverC: number | null = null;
+  let gpuC: number | null = null;
+  let battC: number | null = null;
+  let battPct: number | null = null;
+  let battStatus: string | null = null;
+  let skinC: number | null = null;
+  let cpuMaxC: number | null = null;
+  try {
+    const base = "/sys/class/thermal";
+    if (!existsSync(base)) return { cpuMaxC, cpuGoldC, cpuSilverC, gpuC, battC, battPct, battStatus, skinC };
+    const toC = (raw: string): number | null => {
+      const n = Number(raw.trim());
+      if (!Number.isFinite(n) || n <= -30000 || n === 0) return null;
+      return Math.round((Math.abs(n) > 200 ? n / 1000 : n) * 10) / 10;
+    };
+    const updateMax = (cur: number | null, v: number | null) =>
+      v === null ? cur : cur === null || v > cur ? v : cur;
+
+    for (const name of readdirSync(base)) {
+      if (!name.startsWith("thermal_zone")) continue;
+      const tPath = join(base, name, "type");
+      const vPath = join(base, name, "temp");
+      if (!existsSync(tPath) || !existsSync(vPath)) continue;
+      const type = readFileSync(tPath, "utf-8").trim().toLowerCase();
+      const val = toC(readFileSync(vPath, "utf-8"));
+      if (val === null) continue;
+      if (type.startsWith("cpu-1-") && (type.endsWith("-usr") || type.endsWith("-step"))) {
+        cpuGoldC = updateMax(cpuGoldC, val);
+        cpuMaxC = updateMax(cpuMaxC, val);
+      } else if (type.startsWith("cpu-0-") && (type.endsWith("-usr") || type.endsWith("-step"))) {
+        cpuSilverC = updateMax(cpuSilverC, val);
+        cpuMaxC = updateMax(cpuMaxC, val);
+      } else if (type.startsWith("cpuss-") && type.endsWith("-usr")) {
+        cpuMaxC = updateMax(cpuMaxC, val);
+      } else if (type === "gpuss-0-usr" || type === "gpuss-max-step") {
+        gpuC = updateMax(gpuC, val);
+      } else if (type === "battery") {
+        battC = val;
+      } else if (type === "quiet-therm-adc") {
+        skinC = val;
+      }
+    }
+    if (battC === null && existsSync("/sys/class/power_supply/battery/temp")) {
+      const n = Number(readFileSync("/sys/class/power_supply/battery/temp", "utf-8").trim());
+      if (Number.isFinite(n) && n > 0) battC = Math.round((n / 10) * 10) / 10;
+    }
+    if (existsSync("/sys/class/power_supply/battery/capacity")) {
+      const n = Number(readFileSync("/sys/class/power_supply/battery/capacity", "utf-8").trim());
+      if (Number.isFinite(n) && n >= 0 && n <= 100) battPct = Math.round(n);
+    }
+    if (existsSync("/sys/class/power_supply/battery/status")) {
+      const s = readFileSync("/sys/class/power_supply/battery/status", "utf-8").trim();
+      if (s) battStatus = s;
+    }
+  } catch {
+    // ignore unavailable thermal sysfs
+  }
+  return { cpuMaxC, cpuGoldC, cpuSilverC, gpuC, battC, battPct, battStatus, skinC };
 }
 
 function collectMetrics() {
@@ -141,6 +314,7 @@ function collectMetrics() {
     cpuPct: getCpuPct(),
     cpuCores,
     loadAvg,
+    thermal: getThermalStats(),
     ...getDiskStats(),
   };
 }
@@ -148,22 +322,27 @@ function collectMetrics() {
 function syncJobState(): Omit<ActiveJob, "proc"> | null {
   if (!activeJob) return null;
   if (activeJob.status === "running") {
-    const st = readJson<{ stage?: string; progressPct?: number; message?: string }>(
-      join(EPISODES_DIR, activeJob.slug, "state.json"),
-    );
-    if (st) {
-      if (st.stage) activeJob.stage = st.stage;
-      if (typeof st.progressPct === "number") activeJob.progressPct = st.progressPct;
-      if (st.message) activeJob.message = st.message;
+    if (activeJob.kind === "render") {
+      const st = readJson<{ stage?: string; progressPct?: number; message?: string }>(
+        join(STORIES_DIR, activeJob.slug, "state.json"),
+      );
+      if (st) {
+        if (st.stage) activeJob.stage = st.stage;
+        if (typeof st.progressPct === "number") activeJob.progressPct = st.progressPct;
+        if (st.message) activeJob.message = st.message;
+      }
+      activeJob.child = getActiveChild(activeJob.pid);
+    } else {
+      // regen-scene spawns sd-cli directly — never overwrite from stale state.json
+      activeJob.child = getProcStats(activeJob.pid);
     }
-    activeJob.child = getActiveChild(activeJob.pid);
   }
   const { proc: _p, ...pub } = activeJob;
   return pub;
 }
 
-function summarizeEpisode(slug: string) {
-  const dir = join(EPISODES_DIR, slug);
+function summarizeStory(slug: string) {
+  const dir = join(STORIES_DIR, slug);
   const sb = readJson<{ title?: string; resolution?: string; theme?: string; fps?: number; scenes?: unknown[] }>(
     join(dir, "storyboard.json"),
   );
@@ -173,11 +352,17 @@ function summarizeEpisode(slug: string) {
   const outputs = listFiles(join(dir, "out"), [".mp4"]);
   const hasVideo = outputs.length > 0;
   let status = st?.status ?? (hasVideo ? "done" : "draft");
+  let stage = st?.stage ?? (hasVideo ? "done" : "draft");
+  let progressPct = typeof st?.progressPct === "number" ? st.progressPct : hasVideo ? 100 : 0;
+
   if (activeJob?.status === "running" && activeJob.slug === slug) {
     status = "running";
+    stage = activeJob.stage;
+    progressPct = activeJob.progressPct;
   } else if (status === "running") {
     status = "idle";
   }
+
   return {
     slug,
     title: sb?.title ?? slug,
@@ -186,27 +371,26 @@ function summarizeEpisode(slug: string) {
     fps: sb?.fps ?? 30,
     sceneCount: Array.isArray(sb?.scenes) ? sb!.scenes.length : 0,
     status,
-    progressPct: typeof st?.progressPct === "number" ? st.progressPct : hasVideo ? 100 : 0,
-    stage: st?.stage ?? (hasVideo ? "done" : "draft"),
+    progressPct,
+    stage,
     hasVideo,
     totalBytes: dirSize(dir),
   };
 }
 
-function detailEpisode(slug: string) {
-  const dir = join(EPISODES_DIR, slug);
+function detailStory(slug: string) {
+  const dir = join(STORIES_DIR, slug);
   const sb = readJson<Record<string, unknown>>(join(dir, "storyboard.json"));
   const st = readJson<Record<string, unknown>>(join(dir, "state.json"));
-  const castRaw = readJson<{ characters?: Record<string, unknown> } | Record<string, unknown>>(join(dir, "cast.json"));
-  const castObj = castRaw && "characters" in castRaw && castRaw.characters ? castRaw.characters : castRaw;
-  const cast = castObj && typeof castObj === "object" ? Object.values(castObj) : [];
+  const castObj = loadCastMap(join(dir, "cast.json"));
+  const cast = Object.values(castObj);
   const outDir = join(dir, "out");
   const outputs = listFiles(outDir).map((name) => {
     const s = statSync(join(outDir, name));
     return { name, size: s.size, mtimeMs: Math.round(s.mtimeMs) };
   });
   return {
-    ...summarizeEpisode(slug),
+    ...summarizeStory(slug),
     storyboard: sb,
     state: st,
     cast,
@@ -214,7 +398,7 @@ function detailEpisode(slug: string) {
     sceneImages: listFiles(join(dir, "scenes"), [".png", ".jpg", ".webp"]),
     candidates: listFiles(join(dir, "scenes", "candidates"), [".png", ".jpg", ".webp"]),
     audioFiles: listFiles(join(dir, "audio"), [".wav", ".mp3"]),
-    logs: episodeLogs.get(slug) ?? [],
+    logs: storyLogs.get(slug) ?? [],
   };
 }
 
@@ -233,8 +417,8 @@ function mimeFor(path: string): string {
   }
 }
 
-function serveEpisodeFile(req: Request, slug: string, relPath: string): Response {
-  const baseDir = resolve(EPISODES_DIR, slug);
+function serveStoryFile(req: Request, slug: string, relPath: string): Response {
+  const baseDir = resolve(STORIES_DIR, slug);
   const target = resolve(baseDir, relPath);
   if (!target.startsWith(baseDir + "/") || !existsSync(target) || !statSync(target).isFile()) {
     return new Response("Not found", { status: 404 });
@@ -242,7 +426,6 @@ function serveEpisodeFile(req: Request, slug: string, relPath: string): Response
   const url = new URL(req.url);
   const download = url.searchParams.get("download") === "1";
 
-  // Serve .srt as WebVTT on-the-fly for native HTML5 <video><track> playback in UI
   if (!download && url.searchParams.get("vtt") === "1" && extname(target).toLowerCase() === ".srt") {
     const srt = readFileSync(target, "utf-8").replace(/\r\n/g, "\n");
     const vtt = "WEBVTT\n\n" + srt.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2");
@@ -289,20 +472,186 @@ function pipeLines(stream: ReadableStream<Uint8Array> | null, slug: string): voi
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let buf = "";
+  let overwriteNext = false;
   (async () => {
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
       buf += decoder.decode(value, { stream: true });
-      const lines = buf.split("\n");
-      buf = lines.pop() ?? "";
-      for (const l of lines) appendLog(slug, l);
+      while (true) {
+        const nl = buf.indexOf("\n");
+        const cr = buf.indexOf("\r");
+        if (nl === -1 && cr === -1) break;
+        if (cr !== -1 && (nl === -1 || cr < nl)) {
+          const part = buf.slice(0, cr);
+          buf = buf.slice(buf[cr + 1] === "\n" ? cr + 2 : cr + 1);
+          const isCRLF = nl === cr + 1;
+          if (part) {
+            appendLog(slug, part, overwriteNext);
+            if (activeJob?.slug === slug && activeJob.kind === "regen-scene") {
+              const stepMatch = part.match(/(\d+)\s*\/\s*(\d+)/);
+              if (stepMatch && !part.includes("tensors")) {
+                const cur = Number(stepMatch[1]);
+                const tot = Number(stepMatch[2]);
+                if (tot > 0 && cur <= tot) {
+                  activeJob.progressPct = Math.min(95, Math.round(15 + (cur / tot) * 80));
+                }
+              }
+            }
+          }
+          overwriteNext = !isCRLF;
+        } else {
+          const part = buf.slice(0, nl);
+          buf = buf.slice(nl + 1);
+          if (part) appendLog(slug, part, overwriteNext);
+          overwriteNext = false;
+        }
+      }
     }
-    if (buf) appendLog(slug, buf);
+    if (buf) appendLog(slug, buf, overwriteNext);
   })().catch(() => {});
 }
 
-mkdirSync(EPISODES_DIR, { recursive: true });
+function resolveSceneImageSize(
+  resolution: string | undefined,
+  motion: string | undefined,
+  fallbackW: number,
+  fallbackH: number,
+): { width: number; height: number } {
+  const m = (resolution ?? "").match(/^(\d+)x(\d+)$/);
+  if (!m) return { width: fallbackW, height: fallbackH };
+  const vidW = Number(m[1]);
+  const vidH = Number(m[2]);
+  const isPan = motion === "pan_left" || motion === "pan_right";
+  if (vidH > vidW) return isPan ? { width: 448, height: 640 } : { width: 384, height: 640 };
+  if (vidW > vidH) return isPan ? { width: 704, height: 384 } : { width: 640, height: 384 };
+  return { width: fallbackW, height: fallbackH };
+}
+
+function slugify(text: string): string {
+  return (
+    text
+      .toLowerCase()
+      .replace(/['’]/g, "")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 40) || "new-story"
+  );
+}
+
+function nextStoryNumber(): string {
+  const existing = readdirSync(STORIES_DIR, { withFileTypes: true })
+    .filter((e) => e.isDirectory())
+    .map((e) => Number((e.name.match(/^(\d+)-/) ?? [])[1] ?? 0));
+  const max = existing.length ? Math.max(...existing) : 0;
+  return String(max + 1).padStart(3, "0");
+}
+
+function createStoryScaffold(opts: {
+  slug: string;
+  title: string;
+  resolution: string;
+  theme: string;
+  fps: number;
+  idea?: string;
+  characterId?: string;
+}): string {
+  const dir = join(STORIES_DIR, opts.slug);
+  mkdirSync(join(dir, "scenes", "candidates"), { recursive: true });
+  mkdirSync(join(dir, "audio"), { recursive: true });
+  mkdirSync(join(dir, "out"), { recursive: true });
+
+  const allCast = loadCastMap();
+  const chosenChar = opts.characterId ? allCast[opts.characterId.toLowerCase()] : undefined;
+  const storyCast = chosenChar ? { [chosenChar.id]: chosenChar } : allCast;
+
+  writeFileSync(
+    join(dir, "brief.md"),
+    `# ${opts.title}\n\n- Format: ${opts.resolution}\n- Theme: ${opts.theme}\n- Visual Style: Face-hidden animal storybook (back view, top-down overhead, side profile with hoodie, over-the-shoulder)\n- Story idea: ${opts.idea ?? ""}\n`,
+  );
+  writeFileSync(join(dir, "cast.json"), JSON.stringify({ characters: storyCast }, null, 2) + "\n");
+
+  const lead = chosenChar?.id ?? Object.keys(allCast)[0];
+  writeFileSync(
+    join(dir, "storyboard.json"),
+    JSON.stringify(
+      {
+        title: opts.title,
+        resolution: opts.resolution,
+        fps: opts.fps,
+        theme: opts.theme,
+        scenes: [
+          {
+            id: 1,
+            speaker: "narrator_f",
+            ...(lead ? { characters: [lead] } : {}),
+            view: "back",
+            narration: "Once upon a time, a cozy new adventure began along the quiet forest trail.",
+            visual_prompt: "cozy sunlit forest path lined with soft moss and gentle morning mist",
+            motion: "zoom_in",
+            duration_sec: 4,
+          },
+        ],
+      },
+      null,
+      2,
+    ) + "\n",
+  );
+  return dir;
+}
+
+function launchRenderJob(slug: string, body: {
+  candidates?: number;
+  candidatesOnly?: boolean;
+  regenImages?: boolean;
+  mergeOnly?: boolean;
+  theme?: string;
+  prompt?: string;
+  resolution?: string;
+  scenes?: number;
+}): number {
+  const args = ["bun", "run", "render.ts", "--project", join("stories", slug)];
+  if (body.mergeOnly) args.push("--merge-only");
+  if (body.prompt && body.prompt.trim()) args.push("--prompt", body.prompt.trim());
+  if (body.resolution) args.push("--resolution", body.resolution);
+  if (body.scenes && body.scenes >= 2) args.push("--scenes", String(Math.min(30, body.scenes)));
+  if (body.candidates && body.candidates >= 1) args.push("--candidates", String(Math.min(4, Math.max(1, body.candidates))));
+  if (body.candidatesOnly) args.push("--candidates-only");
+  if (body.regenImages) args.push("--regen-images");
+  if (body.theme) args.push("--theme", body.theme);
+
+  storyLogs.set(slug, [`$ ${args.join(" ")}`]);
+  const proc = Bun.spawn(args, { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
+  activeJob = {
+    slug,
+    kind: "render",
+    pid: proc.pid,
+    status: "running",
+    stage: "preflight",
+    progressPct: 0,
+    message: "Launching render.ts...",
+    startedAtMs: Date.now(),
+    proc,
+    child: null,
+  };
+  pipeLines(proc.stdout, slug);
+  pipeLines(proc.stderr, slug);
+  proc.exited.then((code) => {
+    if (!activeJob || activeJob.pid !== proc.pid) return;
+    if (activeJob.status === "running") {
+      activeJob.status = code === 0 ? "done" : "error";
+      activeJob.progressPct = code === 0 ? 100 : activeJob.progressPct;
+      activeJob.message = code === 0 ? "Finished" : `Exited with code ${code}`;
+    }
+    activeJob.child = null;
+    activeJob.proc = undefined;
+    appendLog(slug, `[UI] Process exited with code ${code}`);
+  });
+  return proc.pid;
+}
+
+mkdirSync(STORIES_DIR, { recursive: true });
+mkdirSync(join(ROOT, "characters"), { recursive: true });
 
 const server = Bun.serve({
   hostname: HOST,
@@ -328,7 +677,7 @@ const server = Bun.serve({
           const push = () => {
             try {
               const job = syncJobState();
-              const logs = job ? episodeLogs.get(job.slug) ?? [] : undefined;
+              const logs = job ? storyLogs.get(job.slug) ?? [] : undefined;
               const payload = JSON.stringify({ metrics: collectMetrics(), job, logs });
               controller.enqueue(encoder.encode(`data: ${payload}\n\n`));
             } catch {
@@ -356,67 +705,136 @@ const server = Bun.serve({
       return Response.json({ metrics: collectMetrics(), job: syncJobState() });
     }
 
-    // List episodes
-    if (req.method === "GET" && path === "/api/episodes") {
+    // Reusable animated animal characters API
+    if (req.method === "GET" && path === "/api/characters") {
+      return Response.json({ characters: Object.values(loadCastMap()) });
+    }
+
+    if (req.method === "POST" && path === "/api/characters") {
+      const body = (await req.json().catch(() => ({}))) as Partial<CastMember>;
+      const id = slugify(body.id || body.name || "").replace(/-/g, "_");
+      const name = (body.name ?? "").trim();
+      if (!id || !name || !body.visual_lock?.trim()) {
+        return Response.json({ error: "Name and visual_lock are required" }, { status: 400 });
+      }
+      const existing = readJson<{ characters?: Record<string, CastMember> }>(DEFAULT_CAST_PATH) ?? { characters: {} };
+      const characters = existing.characters ?? {};
+      characters[id] = {
+        id,
+        name,
+        species: body.species?.trim() || "woodland animal",
+        visual_lock: body.visual_lock.trim(),
+        negative_prompt: body.negative_prompt?.trim() || FACE_HIDDEN_NEG,
+        seed_base: Number.isInteger(body.seed_base) ? Number(body.seed_base) : 7600 + Object.keys(characters).length * 100,
+        tone: body.tone?.trim() || "warm, cozy, friendly",
+        catchphrase: body.catchphrase?.trim() || "",
+        voice: {
+          speaker: body.voice?.speaker || "boy_2",
+          lengthScale: body.voice?.lengthScale ?? 1.0,
+          pitch: body.voice?.pitch ?? 1.15,
+        },
+      };
+      writeFileSync(DEFAULT_CAST_PATH, JSON.stringify({ characters }, null, 2) + "\n");
+      return Response.json({ ok: true, character: characters[id] }, { status: 201 });
+    }
+
+    // List stories
+    if (req.method === "GET" && path === "/api/stories") {
       const cfg = readJson<{ themes?: Record<string, unknown> }>(CONFIG_PATH);
-      const slugs = readdirSync(EPISODES_DIR, { withFileTypes: true })
+      const slugs = readdirSync(STORIES_DIR, { withFileTypes: true })
         .filter((e) => e.isDirectory() && SLUG_RE.test(e.name))
         .map((e) => e.name)
         .sort()
         .reverse();
       return Response.json({
-        episodes: slugs.map(summarizeEpisode),
+        stories: slugs.map(summarizeStory),
         themes: Object.keys(cfg?.themes ?? { forest: {} }),
+        characters: Object.values(loadCastMap()),
         job: syncJobState(),
       });
     }
 
-    // Create new episode
-    if (req.method === "POST" && path === "/api/episodes") {
-      const body = (await req.json()) as { slug?: string; title?: string; resolution?: string; theme?: string; fps?: number };
+    // One-click Auto-Create & Start Making Video
+    if (req.method === "POST" && path === "/api/stories/auto") {
+      if (activeJob?.status === "running") {
+        return Response.json({ error: `Already running ${activeJob.slug}` }, { status: 409 });
+      }
+      const body = (await req.json().catch(() => ({}))) as {
+        prompt?: string;
+        resolution?: string;
+        theme?: string;
+        scenes?: number;
+        characterId?: string;
+        candidates?: number;
+      };
+      const allCast = Object.values(loadCastMap());
+      const pickedChar =
+        (body.characterId && allCast.find((c) => c.id.toLowerCase() === body.characterId!.toLowerCase())) ||
+        allCast[Math.floor(Math.random() * allCast.length)];
+      const seed = AUTO_STORY_SEEDS[Math.floor(Math.random() * AUTO_STORY_SEEDS.length)]!;
+      const charName = pickedChar ? `${pickedChar.name} the ${pickedChar.species ?? "woodland friend"}` : "a cozy little fox kit";
+      const idea = body.prompt?.trim() || seed.idea.replace("{name}", charName);
+      const title = body.prompt?.trim()
+        ? body.prompt.trim().split(/[.!?]/)[0]!.slice(0, 48).trim() || seed.title
+        : seed.title;
+      const slug = `${nextStoryNumber()}-${slugify(title)}`;
+      const resolution = body.resolution === "1920x1080" ? "1920x1080" : "1080x1920";
+      const theme = (body.theme ?? seed.theme).trim() || "peaceful";
+      const scenes = Number(body.scenes) >= 2 ? Math.min(30, Number(body.scenes)) : 6;
+      const candidates = Number(body.candidates) >= 1 ? Math.min(4, Number(body.candidates)) : 1;
+
+      createStoryScaffold({
+        slug,
+        title,
+        resolution,
+        theme,
+        fps: 30,
+        idea,
+        characterId: pickedChar?.id,
+      });
+
+      const pid = launchRenderJob(slug, {
+        prompt: idea,
+        resolution,
+        theme,
+        scenes,
+        candidates,
+      });
+
+      return Response.json({ ok: true, slug, title, character: pickedChar?.id ?? null, pid }, { status: 201 });
+    }
+
+    // Create new story manually
+    if (req.method === "POST" && path === "/api/stories") {
+      const body = (await req.json()) as {
+        slug?: string;
+        title?: string;
+        resolution?: string;
+        theme?: string;
+        fps?: number;
+        characterId?: string;
+        idea?: string;
+      };
       const slug = (body.slug ?? "").trim().toLowerCase();
       if (!SLUG_RE.test(slug)) {
         return Response.json({ error: "Invalid slug (use lowercase letters, digits, - or _)" }, { status: 400 });
       }
-      const dir = join(EPISODES_DIR, slug);
-      if (existsSync(dir)) {
-        return Response.json({ error: "Episode already exists" }, { status: 409 });
+      if (existsSync(join(STORIES_DIR, slug))) {
+        return Response.json({ error: "Story already exists" }, { status: 409 });
       }
-      mkdirSync(join(dir, "scenes", "candidates"), { recursive: true });
-      mkdirSync(join(dir, "audio"), { recursive: true });
-      mkdirSync(join(dir, "out"), { recursive: true });
       const title = (body.title ?? slug).trim() || slug;
       const resolution = body.resolution === "1920x1080" ? "1920x1080" : "1080x1920";
       const theme = (body.theme ?? "forest").trim();
       const fps = Number(body.fps) > 0 ? Number(body.fps) : 30;
-      writeFileSync(
-        join(dir, "brief.md"),
-        `# ${title}\n\n- Format: ${resolution}\n- Theme: ${theme}\n- Moral / Goal: \n- Story idea: \n`,
-      );
-      writeFileSync(join(dir, "cast.json"), JSON.stringify({ characters: {} }, null, 2) + "\n");
-      writeFileSync(
-        join(dir, "storyboard.json"),
-        JSON.stringify(
-          {
-            title,
-            resolution,
-            fps,
-            theme,
-            scenes: [
-              {
-                id: 1,
-                speaker: "narrator",
-                narration: "Once upon a time, a new adventure began.",
-                visual_prompt: "cozy sunlit forest path, gentle morning mist",
-                motion: "zoom_in",
-                duration_sec: 4,
-              },
-            ],
-          },
-          null,
-          2,
-        ) + "\n",
-      );
+      createStoryScaffold({
+        slug,
+        title,
+        resolution,
+        theme,
+        fps,
+        idea: body.idea?.trim(),
+        characterId: body.characterId?.trim() || undefined,
+      });
       return Response.json({ slug }, { status: 201 });
     }
 
@@ -436,35 +854,35 @@ const server = Bun.serve({
       return Response.json({ ok: true });
     }
 
-    // Episode-specific routes
-    const match = path.match(/^\/api\/episodes\/([^/]+)(?:\/(.*))?$/);
+    // Story-specific routes
+    const match = path.match(/^\/api\/stories\/([^/]+)(?:\/(.*))?$/);
     if (match) {
       const slug = decodeURIComponent(match[1]!);
       const sub = match[2] ?? "";
-      if (!SLUG_RE.test(slug) || !existsSync(join(EPISODES_DIR, slug))) {
-        return Response.json({ error: "Episode not found" }, { status: 404 });
+      if (!SLUG_RE.test(slug) || !existsSync(join(STORIES_DIR, slug))) {
+        return Response.json({ error: "Story not found" }, { status: 404 });
       }
 
       if (req.method === "GET" && sub === "") {
-        return Response.json(detailEpisode(slug));
+        return Response.json(detailStory(slug));
       }
 
       if (req.method === "DELETE" && sub === "") {
         if (activeJob?.status === "running" && activeJob.slug === slug) {
-          return Response.json({ error: "Cannot delete while this episode is rendering" }, { status: 409 });
+          return Response.json({ error: "Cannot delete while this story is rendering" }, { status: 409 });
         }
-        const dir = resolve(EPISODES_DIR, slug);
-        if (!dir.startsWith(resolve(EPISODES_DIR) + "/")) {
-          return Response.json({ error: "Invalid episode path" }, { status: 400 });
+        const dir = resolve(STORIES_DIR, slug);
+        if (!dir.startsWith(resolve(STORIES_DIR) + "/")) {
+          return Response.json({ error: "Invalid story path" }, { status: 400 });
         }
         rmSync(dir, { recursive: true, force: true });
-        episodeLogs.delete(slug);
+        storyLogs.delete(slug);
         if (activeJob?.slug === slug) activeJob = null;
         return Response.json({ ok: true, deleted: slug });
       }
 
       if ((req.method === "GET" || req.method === "HEAD") && sub.startsWith("file/")) {
-        return serveEpisodeFile(req, slug, decodeURIComponent(sub.slice(5)));
+        return serveStoryFile(req, slug, decodeURIComponent(sub.slice(5)));
       }
 
       if (req.method === "POST" && sub === "render") {
@@ -481,43 +899,8 @@ const server = Bun.serve({
           resolution?: string;
           scenes?: number;
         };
-        const args = ["bun", "run", "render.ts", "--project", join("episodes", slug)];
-        if (body.mergeOnly) args.push("--merge-only");
-        if (body.prompt && body.prompt.trim()) args.push("--prompt", body.prompt.trim());
-        if (body.resolution) args.push("--resolution", body.resolution);
-        if (body.scenes && body.scenes >= 2) args.push("--scenes", String(Math.min(30, body.scenes)));
-        if (body.candidates && body.candidates > 1) args.push("--candidates", String(Math.min(4, Math.max(1, body.candidates))));
-        if (body.candidatesOnly) args.push("--candidates-only");
-        if (body.regenImages) args.push("--regen-images");
-        if (body.theme) args.push("--theme", body.theme);
-
-        episodeLogs.set(slug, [`$ ${args.join(" ")}`]);
-        const proc = Bun.spawn(args, { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
-        activeJob = {
-          slug,
-          pid: proc.pid,
-          status: "running",
-          stage: "preflight",
-          progressPct: 0,
-          message: "Launching render.ts...",
-          startedAtMs: Date.now(),
-          proc,
-          child: null,
-        };
-        pipeLines(proc.stdout, slug);
-        pipeLines(proc.stderr, slug);
-        proc.exited.then((code) => {
-          if (!activeJob || activeJob.pid !== proc.pid) return;
-          if (activeJob.status === "running") {
-            activeJob.status = code === 0 ? "done" : "error";
-            activeJob.progressPct = code === 0 ? 100 : activeJob.progressPct;
-            activeJob.message = code === 0 ? "Finished" : `Exited with code ${code}`;
-          }
-          activeJob.child = null;
-          activeJob.proc = undefined;
-          appendLog(slug, `[UI] Process exited with code ${code}`);
-        });
-        return Response.json({ ok: true, pid: proc.pid });
+        const pid = launchRenderJob(slug, body);
+        return Response.json({ ok: true, pid });
       }
 
       if (req.method === "POST" && sub === "regen-scene") {
@@ -528,18 +911,22 @@ const server = Bun.serve({
           sceneId?: number;
           seed?: number;
           prompt?: string;
+          view?: CameraView;
         };
         const sceneId = Number(body.sceneId);
         if (!Number.isInteger(sceneId) || sceneId < 1) {
           return Response.json({ error: "Invalid sceneId" }, { status: 400 });
         }
-        const dir = join(EPISODES_DIR, slug);
+        const dir = join(STORIES_DIR, slug);
         const sbPath = join(dir, "storyboard.json");
         const sb = readJson<{
+          resolution?: string;
           scenes?: Array<{
             id: number;
+            motion?: string;
             visual_prompt: string;
             characters?: string[];
+            view?: CameraView;
             seed?: number;
           }>;
         }>(sbPath);
@@ -571,6 +958,9 @@ const server = Bun.serve({
         if (typeof body.prompt === "string" && body.prompt.trim()) {
           scene.visual_prompt = body.prompt.trim();
         }
+        if (body.view && ["back", "top", "side_hoodie", "over_shoulder", "scenic"].includes(body.view)) {
+          scene.view = body.view;
+        }
         const newSeed =
           Number.isInteger(body.seed) && Number(body.seed) >= 0
             ? Number(body.seed)
@@ -578,21 +968,41 @@ const server = Bun.serve({
         scene.seed = newSeed;
         writeFileSync(sbPath, JSON.stringify(sb, null, 2) + "\n");
 
-        const castRaw = readJson<{ characters?: Record<string, { visual_lock?: string; negative_prompt?: string }> }>(
-          join(dir, "cast.json"),
-        );
-        const castMap = castRaw?.characters ?? {};
+        const castMap = loadCastMap(join(dir, "cast.json"));
         const primaryKey = scene.characters?.[0]?.toLowerCase();
         const primary = primaryKey ? castMap[primaryKey] : undefined;
+        const hasChar = Boolean(primaryKey && scene.view !== "scenic");
 
-        const promptParts = [cfg.image.stylePrefix?.trim(), primary?.visual_lock?.trim(), scene.visual_prompt].filter(Boolean);
-        const negParts = [cfg.image.negativePrompt?.trim(), primary?.negative_prompt?.trim()].filter(Boolean);
+        const promptParts: string[] = [];
+        if (cfg.image.stylePrefix?.trim()) promptParts.push(cfg.image.stylePrefix.trim());
+        const negParts: string[] = [];
+        if (cfg.image.negativePrompt?.trim()) negParts.push(cfg.image.negativePrompt.trim());
 
+        if (hasChar) {
+          const viewKey: Exclude<CameraView, "scenic"> =
+            scene.view && scene.view !== "scenic"
+              ? scene.view
+              : AUTO_VIEW_CYCLE[(Math.max(1, scene.id) - 1) % AUTO_VIEW_CYCLE.length]!;
+          promptParts.push(FACE_HIDDEN_VIEWS[viewKey]);
+          if (primary?.visual_lock?.trim()) promptParts.push(primary.visual_lock.trim());
+          if (primary?.negative_prompt?.trim()) negParts.push(primary.negative_prompt.trim());
+          negParts.push(FACE_HIDDEN_NEG);
+        }
+        promptParts.push(scene.visual_prompt);
+
+        const dedupNeg = Array.from(new Set(negParts.flatMap((n) => n.split(",").map((s) => s.trim()).filter(Boolean)))).join(", ");
         const tag = String(sceneId).padStart(2, "0");
         const scenesDir = join(dir, "scenes");
         mkdirSync(scenesDir, { recursive: true });
         const outImg = join(scenesDir, `scene_${tag}.png`);
         const staleClip = join(scenesDir, `clip_${tag}.mp4`);
+
+        const { width: imgW, height: imgH } = resolveSceneImageSize(
+          sb?.resolution,
+          scene.motion,
+          cfg.image.width,
+          cfg.image.height,
+        );
 
         const args = [
           cfg.bins.sd,
@@ -605,9 +1015,9 @@ const server = Bun.serve({
           "--cfg-scale",
           String(cfg.image.cfgScale),
           "-W",
-          String(cfg.image.width),
+          String(imgW),
           "-H",
-          String(cfg.image.height),
+          String(imgH),
           "-t",
           String(cfg.image.threads),
           "-s",
@@ -617,21 +1027,22 @@ const server = Bun.serve({
         ];
         if (cfg.image.samplingMethod) args.push("--sampling-method", cfg.image.samplingMethod);
         if (cfg.image.scheduler) args.push("--scheduler", cfg.image.scheduler);
-        if (negParts.length) args.push("-n", negParts.join(", "));
-        if (cfg.image.taesd) args.push("--taesd", cfg.image.taesd);
+        if (dedupNeg) args.push("-n", dedupNeg);
+        if (cfg.image.taesd && existsSync(cfg.image.taesd)) args.push("--taesd", cfg.image.taesd);
 
-        episodeLogs.set(slug, [`[IMG] Re-rendering scene ${tag} (seed=${newSeed})...`, `$ ${cfg.bins.sd} ... -s ${newSeed} -o ${outImg}`]);
+        storyLogs.set(slug, [`[IMG] Re-rendering scene ${tag} (${imgW}x${imgH}, ${scene.motion ?? "zoom_in"}, seed=${newSeed}, view=${scene.view ?? "auto"})...`, `$ ${cfg.bins.sd} ... -W ${imgW} -H ${imgH} -s ${newSeed} -o ${outImg}`]);
         const proc = Bun.spawn(args, { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
         activeJob = {
           slug,
+          kind: "regen-scene",
           pid: proc.pid,
           status: "running",
           stage: "img",
-          progressPct: 20,
-          message: `Re-rendering scene ${tag} (seed=${newSeed})...`,
+          progressPct: 15,
+          message: `Re-rendering scene ${tag} (${imgW}x${imgH}, seed=${newSeed})...`,
           startedAtMs: Date.now(),
           proc,
-          child: null,
+          child: getProcStats(proc.pid),
         };
         pipeLines(proc.stdout, slug);
         pipeLines(proc.stderr, slug);
@@ -653,7 +1064,7 @@ const server = Bun.serve({
       }
 
       if (req.method === "POST" && sub === "export") {
-        const res = Bun.spawnSync(["bun", "run", "export.ts", "--project", join("episodes", slug)], { cwd: ROOT });
+        const res = Bun.spawnSync(["bun", "run", "export.ts", "--project", join("stories", slug)], { cwd: ROOT });
         const out = res.stdout.toString() + res.stderr.toString();
         if (res.exitCode !== 0) return Response.json({ error: out.trim() || "Export failed" }, { status: 500 });
         appendLog(slug, out.trim());
@@ -668,7 +1079,7 @@ const server = Bun.serve({
           return Response.json({ error: "Invalid sceneId/candidate" }, { status: 400 });
         }
         const tag = String(sceneId).padStart(2, "0");
-        const dir = join(EPISODES_DIR, slug);
+        const dir = join(STORIES_DIR, slug);
         const src = join(dir, "scenes", "candidates", `scene_${tag}_c${candidate}.png`);
         const dest = join(dir, "scenes", `scene_${tag}.png`);
         const staleClip = join(dir, "scenes", `clip_${tag}.mp4`);

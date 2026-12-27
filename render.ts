@@ -1,7 +1,19 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "fs";
 import { basename, join } from "path";
 
 type Motion = "zoom_in" | "zoom_out" | "pan_left" | "pan_right";
+type CameraView = "back" | "top" | "side_hoodie" | "over_shoulder" | "scenic";
+
+const FACE_HIDDEN_VIEWS: Record<Exclude<CameraView, "scenic">, string> = {
+  back: "rear back view seen from behind, facing away into the distance, oversized hood pulled up covering back of head",
+  top: "top-down overhead bird's-eye view looking straight down from directly above, rounded hood and shoulders seen from above",
+  side_hoodie: "distant side profile view wearing an oversized raised hoodie covering the head, chin tucked away toward the scenery",
+  over_shoulder: "over-the-shoulder rear three-quarter view looking past the raised hoodie toward the glowing landscape ahead",
+};
+
+const AUTO_VIEW_CYCLE: Array<Exclude<CameraView, "scenic">> = ["back", "side_hoodie", "top", "over_shoulder"];
+const FACE_HIDDEN_NEG = "front view, facing camera, visible face, eyes, pupils, snout, nose, mouth, close-up face, portrait, looking at viewer";
+const DEFAULT_CAST_PATH = "./characters/cast.json";
 
 interface VoiceConfig {
   model: string;
@@ -40,6 +52,7 @@ interface Scene {
   id: number;
   speaker?: string;
   characters?: string[];
+  view?: CameraView;
   narration: string;
   visual_prompt: string;
   seed?: number;
@@ -192,16 +205,19 @@ function resolveProjectPaths(cfg: Config, projectDir: string | null): ProjectPat
 }
 
 function loadCast(castPath: string | null): Record<string, CastMember> {
-  if (!castPath || !existsSync(castPath)) return {};
-  try {
-    const parsed = JSON.parse(readFileSync(castPath, "utf-8")) as CastFile | Record<string, CastMember>;
-    if ("characters" in parsed && parsed.characters && typeof parsed.characters === "object") {
-      return parsed.characters as Record<string, CastMember>;
+  const readCastFile = (p: string | null): Record<string, CastMember> => {
+    if (!p || !existsSync(p)) return {};
+    try {
+      const parsed = JSON.parse(readFileSync(p, "utf-8")) as CastFile | Record<string, CastMember>;
+      if ("characters" in parsed && parsed.characters && typeof parsed.characters === "object") {
+        return parsed.characters as Record<string, CastMember>;
+      }
+      return parsed as Record<string, CastMember>;
+    } catch {
+      return {};
     }
-    return parsed as Record<string, CastMember>;
-  } catch {
-    return {};
-  }
+  };
+  return { ...readCastFile(DEFAULT_CAST_PATH), ...readCastFile(castPath) };
 }
 
 function writeState(statePath: string | null, state: RenderState): void {
@@ -371,17 +387,24 @@ function buildImagePrompt(
 
   let seedBase = cfg.image.seedBase + scene.id * 100;
   const charKeys = scene.characters ?? [];
-  if (charKeys.length > 0) {
+  const hasCharacter = charKeys.length > 0 && scene.view !== "scenic";
+  if (hasCharacter) {
     const primary = cast[charKeys[0]!.toLowerCase()];
+    const viewKey: Exclude<CameraView, "scenic"> =
+      scene.view && scene.view !== "scenic"
+        ? scene.view
+        : AUTO_VIEW_CYCLE[(Math.max(1, scene.id) - 1) % AUTO_VIEW_CYCLE.length]!;
+    parts.push(FACE_HIDDEN_VIEWS[viewKey]);
     if (primary?.visual_lock) parts.push(primary.visual_lock);
     if (primary?.negative_prompt) negParts.push(primary.negative_prompt);
+    negParts.push(FACE_HIDDEN_NEG);
     if (typeof primary?.seed_base === "number") seedBase = primary.seed_base + scene.id * 10;
   }
 
   parts.push(scene.visual_prompt);
   return {
     prompt: parts.join(", "),
-    negative: negParts.join(", "),
+    negative: Array.from(new Set(negParts.flatMap((n) => n.split(",").map((s) => s.trim()).filter(Boolean)))).join(", "),
     seedBase: scene.seed ?? seedBase,
   };
 }
@@ -466,7 +489,7 @@ function runPreflight(cfg: Config, paths: ProjectPaths): void {
   console.log(`themes:    ${themeStatus}`);
   console.log(`storyboard:${existsSync(paths.storyboard) ? " OK" : " MISSING"}`);
   console.log(
-    `Tuning:    llm -t ${cfg.llm.threads} -c ${cfg.llm.ctxSize} -lm ${cfg.llm.loadMode} -fit ${cfg.llm.fit} | sd -t ${cfg.image.threads} ${cfg.image.width}x${cfg.image.height} steps=${cfg.image.steps} cand=${cfg.image.candidates} | x264 ${cfg.video.preset} crf=${cfg.video.crf} sat=${cfg.video.saturation}`,
+    `Tuning:    llm -t ${cfg.llm.threads} -c ${cfg.llm.ctxSize} -lm ${cfg.llm.loadMode} -fit ${cfg.llm.fit} | sd -t ${cfg.image.threads} ${cfg.image.width}x${cfg.image.height} steps=${cfg.image.steps} cfg=${cfg.image.cfgScale} ${cfg.image.samplingMethod ?? "default"} tae=${cfg.image.taesd ? "on" : "off"} cand=${cfg.image.candidates} | x264 ${cfg.video.preset} crf=${cfg.video.crf} sat=${cfg.video.saturation}`,
   );
 
   if (availMB !== null && availMB < cfg.runtime.warnAvailRamMB) {
@@ -494,6 +517,9 @@ function validateStoryboard(raw: unknown): Storyboard {
     if (typeof s.duration_sec !== "number" || s.duration_sec <= 0) {
       throw new Error(`Scene ${s.id}: invalid duration_sec`);
     }
+    if (s.view && !["back", "top", "side_hoodie", "over_shoulder", "scenic"].includes(s.view)) {
+      throw new Error(`Scene ${s.id}: unsupported view "${s.view}"`);
+    }
   }
   return sb as Storyboard;
 }
@@ -511,11 +537,19 @@ async function generateStoryboard(
   const resolution = opts?.resolution ?? cfg.video.defaultResolution ?? "1080x1920";
   const theme = opts?.theme ?? "forest";
   const targetScenes = opts?.targetScenes ?? 6;
+  const cast = loadCast(paths.castPath);
+  const castSummary = Object.values(cast)
+    .map((c) => `${c.id} (${c.name}: ${c.visual_lock ?? c.tone ?? "original animal character"})`)
+    .join("; ");
 
   const fullPrompt = [
-    `Return ONLY valid JSON matching the provided schema for a ${resolution} 30fps kids story video storyboard.`,
-    `Theme: ${theme}. Create ${targetScenes} clear scenes with a wholesome story arc (hook, problem, tries, happy moral ending).`,
-    "Keep ONLY 1 character per scene visual_prompt so image generation stays consistent.",
+    `Return ONLY valid JSON matching the provided schema for a ${resolution} 30fps original animated animal kids story video storyboard.`,
+    `Theme: ${theme}. Create ${targetScenes} clear scenes with a wholesome story arc (hook, gentle problem, playful tries, warm moral ending).`,
+    castSummary
+      ? `Original recurring cast you may use (max 1 character id per scene in "characters"): ${castSummary}.`
+      : "Invent 1 original animated animal character wearing a cozy hoodie/poncho/cloak so it stays consistent.",
+    'Visual framing rule: For EVERY character scene, set "view" to one of "back", "top", "side_hoodie", or "over_shoulder" so the character is seen from behind, overhead, or distant hooded side profile with face details hidden. Use "scenic" for environment-only shots.',
+    "In visual_prompt describe ONLY concrete positive scenery, pose, lighting, and hoodie/cloak details (never write words like 'no face', 'eyes', or 'front view').",
     `Story idea: ${storyPrompt}`,
   ].join("\n\n");
 
@@ -552,11 +586,31 @@ async function generateStoryboard(
   console.log(`[LLM] Saved storyboard "${parsed.title}" (${parsed.scenes.length} scenes)`);
 }
 
+function resolveSceneImageSize(
+  cfg: Config,
+  resolution: string,
+  motion: Motion,
+): { width: number; height: number } {
+  const { width: vidW, height: vidH } = parseResolution(resolution);
+  const isPan = motion === "pan_left" || motion === "pan_right";
+  if (vidH > vidW) {
+    // Portrait (e.g. 1080x1920 9:16): extra width for left/right pan
+    return isPan ? { width: 448, height: 640 } : { width: 384, height: 640 };
+  }
+  if (vidW > vidH) {
+    // Landscape (e.g. 1920x1080 16:9): extra width for left/right pan
+    return isPan ? { width: 704, height: 384 } : { width: 640, height: 384 };
+  }
+  return { width: cfg.image.width, height: cfg.image.height };
+}
+
 async function generateSceneImage(
   cfg: Config,
   prompt: string,
   negative: string,
   seed: number,
+  imgWidth: number,
+  imgHeight: number,
   outPath: string,
 ): Promise<void> {
   const sdArgs = [
@@ -570,9 +624,9 @@ async function generateSceneImage(
     "--cfg-scale",
     String(cfg.image.cfgScale),
     "-W",
-    String(cfg.image.width),
+    String(imgWidth),
     "-H",
-    String(cfg.image.height),
+    String(imgHeight),
     "-t",
     String(cfg.image.threads),
     "-s",
@@ -583,7 +637,7 @@ async function generateSceneImage(
   if (cfg.image.samplingMethod) sdArgs.push("--sampling-method", cfg.image.samplingMethod);
   if (cfg.image.scheduler) sdArgs.push("--scheduler", cfg.image.scheduler);
   if (negative) sdArgs.push("-n", negative);
-  if (cfg.image.taesd) sdArgs.push("--taesd", cfg.image.taesd);
+  if (cfg.image.taesd && existsSync(cfg.image.taesd)) sdArgs.push("--taesd", cfg.image.taesd);
 
   const sd = await runCmd(sdArgs);
   if (!sd.ok) throw new Error(`sd-cli failed on ${outPath}: ${sd.stderr}`);
@@ -744,6 +798,7 @@ async function main(): Promise<void> {
       // Stage 3: Keyframes (single or multiple seeded candidates)
       if (existsSync(cfg.bins.sd) && existsSync(cfg.image.model)) {
         const { prompt: styledPrompt, negative, seedBase } = buildImagePrompt(cfg, scene, cast);
+        const { width: imgW, height: imgH } = resolveSceneImageSize(cfg, storyboard.resolution, scene.motion);
 
         if (candidateCount > 1 || candidatesOnly) {
           for (let c = 1; c <= candidateCount; c++) {
@@ -751,10 +806,10 @@ async function main(): Promise<void> {
             if (!existsSync(candPath) || forceImages) {
               state.stage = "img";
               state.progressPct = Math.round(((idx + (c / candidateCount) * 0.65) / storyboard.scenes.length) * 90);
-              state.message = `Rendering scene ${tag} candidate ${c}/${candidateCount}...`;
+              state.message = `Rendering scene ${tag} candidate ${c}/${candidateCount} (${imgW}x${imgH})...`;
               writeState(paths.statePath, state);
-              console.log(`\n[IMG] Rendering scene ${tag} candidate ${c}/${candidateCount} (seed=${seedBase + c - 1})...`);
-              await generateSceneImage(cfg, styledPrompt, negative, seedBase + c - 1, candPath);
+              console.log(`\n[IMG] Rendering scene ${tag} candidate ${c}/${candidateCount} (${imgW}x${imgH}, ${scene.motion}, seed=${seedBase + c - 1})...`);
+              await generateSceneImage(cfg, styledPrompt, negative, seedBase + c - 1, imgW, imgH, candPath);
             }
           }
           if (scene.candidate) {
@@ -778,10 +833,10 @@ async function main(): Promise<void> {
         } else if (!existsSync(imgPath) || forceImages) {
           state.stage = "img";
           state.progressPct = sceneBasePct + 5;
-          state.message = `Rendering keyframe for scene ${tag}...`;
+          state.message = `Rendering keyframe for scene ${tag} (${imgW}x${imgH})...`;
           writeState(paths.statePath, state);
-          console.log(`\n[IMG] Rendering scene ${tag} (seed=${seedBase})...`);
-          await generateSceneImage(cfg, styledPrompt, negative, seedBase, imgPath);
+          console.log(`\n[IMG] Rendering scene ${tag} (${imgW}x${imgH}, ${scene.motion}, seed=${seedBase})...`);
+          await generateSceneImage(cfg, styledPrompt, negative, seedBase, imgW, imgH, imgPath);
         }
       }
 
@@ -796,7 +851,13 @@ async function main(): Promise<void> {
         ? Math.max(scene.duration_sec, narrationDur + cfg.video.narrationPadSec)
         : scene.duration_sec;
 
-      if (existsSync(clipPath) && !forceImages) {
+      const isClipFresh =
+        existsSync(clipPath) &&
+        !forceImages &&
+        statSync(clipPath).mtimeMs >= statSync(imgPath).mtimeMs &&
+        (!existsSync(wavPath) || statSync(clipPath).mtimeMs >= statSync(wavPath).mtimeMs);
+
+      if (isClipFresh) {
         const cachedDur = (await getMediaDurationSec(clipPath)) ?? duration;
         clipPaths.push(clipPath);
         chapters.push({ time: formatChapterTime(cursorSec), label: `Scene ${scene.id}` });

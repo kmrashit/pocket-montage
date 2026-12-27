@@ -19,6 +19,15 @@
         "properties": {
           "id": { "type": "integer", "minimum": 1 },
           "speaker": { "type": "string" },
+          "characters": {
+            "type": "array",
+            "maxItems": 1,
+            "items": { "type": "string" }
+          },
+          "view": {
+            "type": "string",
+            "enum": ["back", "top", "side_hoodie", "over_shoulder", "scenic"]
+          },
           "narration": { "type": "string", "minLength": 1 },
           "visual_prompt": { "type": "string", "minLength": 1 },
           "seed": { "type": "integer" },

@@ -18,7 +18,7 @@ assets/bgm/*.mp3
 assets/sfx/*.wav
 assets/sfx/*.mp3
 
-# Local private use-case plans & isolated episode projects
+# Local private use-case plans & isolated story projects
 local/
-episodes/
+stories/
 

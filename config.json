@@ -64,18 +64,18 @@
   },
   "image": {
     "model": "./models/img/DreamShaper8_LCM_q8_0.gguf",
-    "taesd": "",
+    "taesd": "./models/img/taesd.safetensors",
     "samplingMethod": "lcm",
     "scheduler": "lcm",
-    "stylePrefix": "warm charming animated children's storybook illustration, soft natural daylight, muted cozy colors, clean sharp details, gentle friendly atmosphere",
-    "negativePrompt": "weird eyes, asymmetrical eyes, mismatched pupils, cross-eyed, scary stare, creepy, uncanny valley, deformed face, ugly, scary, horror, gore, neon, oversaturated, text, watermark, signature, blurry, extra limbs, human toddler, two animals",
+    "stylePrefix": "cozy animated children's storybook illustration, soft natural daylight, warm muted pastel palette, gentle painterly brush texture, clean sharp details, peaceful atmosphere, shallow depth of field",
+    "negativePrompt": "front view, facing camera, visible face, eyes, pupils, snout, nose, mouth, smiling face, close-up face, portrait, looking at viewer, weird eyes, asymmetrical eyes, cross-eyed, creepy, uncanny valley, deformed, ugly, scary, horror, gore, dark, neon, oversaturated, text, watermark, signature, blurry, extra limbs, human, toddler, child face, two animals",
     "width": 512,
     "height": 512,
-    "steps": 6,
-    "cfgScale": 1.8,
+    "steps": 4,
+    "cfgScale": 1.5,
     "threads": 4,
     "seedBase": 42,
-    "candidates": 2
+    "candidates": 1
   },
   "video": {
     "defaultResolution": "1080x1920",
