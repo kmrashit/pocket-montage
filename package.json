@@ -1,0 +1,15 @@
+{
+  "name": "pocket-montage",
+  "module": "render.ts",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "check": "bun run render.ts --check",
+    "plan": "bun run render.ts --plan-only --prompt",
+    "render": "bun run render.ts",
+    "clean": "rm -rf work/scenes/* work/audio/*"
+  },
+  "devDependencies": {
+    "@types/bun": "latest"
+  }
+}

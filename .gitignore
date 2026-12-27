@@ -1,0 +1,17 @@
+# Heavy binaries and model weights
+bin/*
+!bin/.gitkeep
+models/**/*
+!models/**/.gitkeep
+
+# Per-run scratch and rendered outputs
+work/scenes/*
+work/audio/*
+out/*
+
+# Dependencies
+node_modules/
+
+# Local private use-case plans & notes
+local/
+

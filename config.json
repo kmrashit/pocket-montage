@@ -1,0 +1,46 @@
+{
+  "paths": {
+    "storyboard": "./work/storyboard.json",
+    "storyboardSchema": "./storyboard.schema.json",
+    "scenesDir": "./work/scenes",
+    "audioDir": "./work/audio",
+    "outDir": "./out"
+  },
+  "bins": {
+    "llama": "./bin/llama/llama-cli",
+    "sd": "./bin/sd-cli",
+    "piper": "./bin/piper/piper"
+  },
+  "llm": {
+    "model": "./models/llm/LFM2.5-1.2B-Instruct-Q5_K_M.gguf",
+    "loadMode": "mmap",
+    "fit": "off",
+    "ctxSize": 2048,
+    "threads": 4,
+    "maxTokens": 1024,
+    "singleTurn": true,
+    "reasoning": "off"
+  },
+  "tts": {
+    "model": "./models/tts/en_US-lessac-medium.onnx"
+  },
+  "image": {
+    "model": "./models/img/sdxs-512-tinySDdistilled_Q8_0.gguf",
+    "taesd": "./models/img/taesd.safetensors",
+    "width": 512,
+    "height": 512,
+    "steps": 1,
+    "cfgScale": 1,
+    "threads": 4
+  },
+  "video": {
+    "preset": "veryfast",
+    "crf": 23,
+    "zoomPreScale": 1.25,
+    "bgmVolume": 0.22,
+    "narrationPadSec": 0.35
+  },
+  "runtime": {
+    "warnAvailRamMB": 2200
+  }
+}

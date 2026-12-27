@@ -1,0 +1,24 @@
+{
+  "title": "short-story-01",
+  "resolution": "1080x1920",
+  "fps": 30,
+  "bgm": "assets/bgm/ambient_dark.wav",
+  "scenes": [
+    {
+      "id": 1,
+      "narration": "Every city sleeps differently once the power grid drops.",
+      "visual_prompt": "cinematic neon rainy street, moody lighting, vertical 9:16, sharp focus",
+      "sfx": "assets/sfx/rain_rumble.wav",
+      "motion": "zoom_in",
+      "duration_sec": 4.5
+    },
+    {
+      "id": 2,
+      "narration": "Only the rooftop antennas keep humming through the static.",
+      "visual_prompt": "misty cyberpunk rooftop silhouette, distant fog, moody blue lighting, vertical 9:16",
+      "sfx": "assets/sfx/rain_rumble.wav",
+      "motion": "zoom_out",
+      "duration_sec": 4.0
+    }
+  ]
+}
