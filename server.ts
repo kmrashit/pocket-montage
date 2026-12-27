@@ -237,6 +237,20 @@ function serveEpisodeFile(req: Request, slug: string, relPath: string): Response
   }
   const url = new URL(req.url);
   const download = url.searchParams.get("download") === "1";
+
+  // Serve .srt as WebVTT on-the-fly for native HTML5 <video><track> playback in UI
+  if (!download && url.searchParams.get("vtt") === "1" && extname(target).toLowerCase() === ".srt") {
+    const srt = readFileSync(target, "utf-8").replace(/\r\n/g, "\n");
+    const vtt = "WEBVTT\n\n" + srt.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2");
+    return new Response(vtt, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/vtt; charset=utf-8",
+        "Cache-Control": "no-cache",
+      },
+    });
+  }
+
   const file = Bun.file(target);
   const total = file.size;
   const headers: Record<string, string> = {

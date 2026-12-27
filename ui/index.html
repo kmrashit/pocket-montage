@@ -83,6 +83,7 @@
     .chk { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted-fg); padding: 7px 0; cursor: pointer; }
     .video-box { margin-top: 12px; background: #000; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; display: flex; justify-content: center; }
     .video-box video { max-height: 460px; max-width: 100%; display: block; }
+    video::cue { background: rgba(9, 9, 11, 0.78); color: #fafafa; font-size: 15px; font-weight: 600; line-height: 1.4; }
     .file-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
     .file-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; font-size: 12px; }
     .mono { font-family: var(--mono); }
@@ -369,6 +370,7 @@ function renderDetail() {
   const anyRunning = currentJob && currentJob.status === "running";
   const status = isThisRunning ? "running" : d.status;
   const primaryVideo = d.outputs.find((f) => f.name.endsWith(".mp4"));
+  const primarySrt = d.outputs.find((f) => f.name.endsWith(".srt"));
   const themeOpts = themes.map((t) => `<option value="${esc(t)}" ${d.storyboard?.theme === t ? "selected" : ""}>${esc(t)}</option>`).join("");
 
   let body = "";
@@ -398,9 +400,11 @@ function renderDetail() {
 
       ${primaryVideo ? `
         <div class="video-box">
-          <video controls preload="metadata" src="/api/episodes/${esc(d.slug)}/file/out/${esc(primaryVideo.name)}?v=${primaryVideo.mtimeMs}"></video>
+          <video controls preload="metadata" src="/api/episodes/${esc(d.slug)}/file/out/${esc(primaryVideo.name)}?v=${primaryVideo.mtimeMs}">
+            ${primarySrt ? `<track kind="subtitles" srclang="en" label="English" src="/api/episodes/${esc(d.slug)}/file/out/${esc(primarySrt.name)}?vtt=1&v=${primarySrt.mtimeMs}" default />` : ""}
+          </video>
         </div>
-      ` : `<div class="empty section">No rendered video yet. Click <strong>Start Render</strong> to generate.</div>`}
+      ` : `<div class="empty section">No rendered video yet. Click <strong>Build Full Video</strong> to generate.</div>`}
 
       ${d.cast && d.cast.length ? `
         <div class="section">
