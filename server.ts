@@ -389,12 +389,14 @@ function detailStory(slug: string) {
     const s = statSync(join(outDir, name));
     return { name, size: s.size, mtimeMs: Math.round(s.mtimeMs) };
   });
+  const metadata = readJson<Record<string, unknown>>(join(outDir, "metadata.json"));
   return {
     ...summarizeStory(slug),
     storyboard: sb,
     state: st,
     cast,
     outputs,
+    metadata,
     sceneImages: listFiles(join(dir, "scenes"), [".png", ".jpg", ".webp"]),
     candidates: listFiles(join(dir, "scenes", "candidates"), [".png", ".jpg", ".webp"]),
     audioFiles: listFiles(join(dir, "audio"), [".wav", ".mp3"]),

@@ -517,6 +517,55 @@ function renderDetail() {
         </div>
       ` : `<div class="empty section">No rendered video yet. Click <strong>Build Full Video</strong> to generate.</div>`}
 
+      ${d.metadata ? (() => {
+        const md = d.metadata;
+        const isShort = String(md.resolution || d.storyboard?.resolution || "").match(/^(\d+)x(\d+)$/) ? Number(RegExp.$2) > Number(RegExp.$1) : false;
+        const hashtags = Array.isArray(md.hashtags) && md.hashtags.length
+          ? md.hashtags
+          : ["#KidsStories", "#MoralStory", md.theme === "bedtime" || md.theme === "peaceful" ? "#BedtimeStory" : "#AnimatedStory", ...(isShort ? ["#Shorts"] : []), "#Storytime"];
+        const chapterLines = Array.isArray(md.chapters) && md.chapters.length
+          ? md.chapters.map((c) => `${c.time} ${c.label}`).join("\n")
+          : "";
+        const rawDesc = String(md.description || "").trim();
+        const fullDesc = rawDesc.includes("#")
+          ? rawDesc
+          : [rawDesc, chapterLines ? `Chapters:\n${chapterLines}` : "", hashtags.join(" ")].filter(Boolean).join("\n\n");
+        const tagsStr = Array.isArray(md.tags) ? md.tags.join(", ") : "";
+        return `
+          <div class="section" style="background:var(--muted);border:1px solid var(--border);border-radius:8px;padding:12px">
+            <div class="row" style="justify-content:space-between;margin-bottom:8px">
+              <div class="row">
+                <strong style="font-size:13px">YouTube Upload Pack</strong>
+                ${md.madeForKids ? `<span class="badge done">Made for Kids</span>` : ""}
+                ${isShort ? `<span class="badge">Shorts &lt;3m</span>` : ""}
+              </div>
+              <div class="row">
+                <button class="btn btn-sm" type="button" id="btnCopyTitle">Copy Title</button>
+                <button class="btn btn-sm" type="button" id="btnCopyHashtags">Copy Hashtags</button>
+                <button class="btn btn-primary btn-sm" type="button" id="btnCopyDesc">Copy Description</button>
+              </div>
+            </div>
+            <div class="field" style="margin-bottom:8px">
+              <label>Title</label>
+              <input class="input" id="ytTitle" readonly value="${esc(md.title || d.storyboard?.title || d.slug)}" />
+            </div>
+            <div class="field" style="margin-bottom:8px">
+              <label>Description &amp; Hashtags</label>
+              <textarea class="input" id="ytDesc" rows="6" readonly style="font-size:12px">${esc(fullDesc)}</textarea>
+            </div>
+            <div class="row" style="margin-bottom:6px">${hashtags.map((h) => `<span class="badge">${esc(h)}</span>`).join("")}</div>
+            ${tagsStr ? `
+              <div class="row" style="justify-content:space-between;align-items:center;margin-top:6px">
+                <span class="muted" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">Tags: ${esc(tagsStr)}</span>
+                <button class="btn btn-sm" type="button" id="btnCopyTags">Copy Tags</button>
+              </div>
+              <input type="hidden" id="ytTags" value="${esc(tagsStr)}" />
+            ` : ""}
+            <input type="hidden" id="ytHashtags" value="${esc(hashtags.join(" "))}" />
+          </div>
+        `;
+      })() : ""}
+
       <div class="section">
         <div class="row" style="justify-content:space-between;margin-bottom:6px">
           <span class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em">Visual Lock Attributes (shared across all scenes)</span>
@@ -712,6 +761,16 @@ function renderDetail() {
   if (clearBtn) clearBtn.addEventListener("click", () => { lastLogs = []; $("liveLog").textContent = "(cleared)"; });
   const attrForm = $("attrForm");
   if (attrForm) attrForm.addEventListener("submit", saveAttributes);
+  const copyVal = async (id, label) => {
+    const el = $(id);
+    if (!el) return;
+    try { await navigator.clipboard.writeText(el.value); toast(`Copied ${label}`); }
+    catch { el.select(); document.execCommand("copy"); toast(`Copied ${label}`); }
+  };
+  const ct = $("btnCopyTitle"); if (ct) ct.addEventListener("click", () => copyVal("ytTitle", "title"));
+  const ch = $("btnCopyHashtags"); if (ch) ch.addEventListener("click", () => copyVal("ytHashtags", "hashtags"));
+  const cd = $("btnCopyDesc"); if (cd) cd.addEventListener("click", () => copyVal("ytDesc", "description"));
+  const ctg = $("btnCopyTags"); if (ctg) ctg.addEventListener("click", () => copyVal("ytTags", "tags"));
   pane.querySelectorAll("[data-cand]").forEach((b) => b.addEventListener("click", () => pickCandidate(Number(b.dataset.scene), Number(b.dataset.cand))));
   pane.querySelectorAll("[data-regen]").forEach((b) => b.addEventListener("click", () => regenScene(Number(b.dataset.regen), false)));
   pane.querySelectorAll("[data-regen-edit]").forEach((b) => b.addEventListener("click", () => regenScene(Number(b.dataset.regenEdit), true)));

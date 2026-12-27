@@ -1128,6 +1128,28 @@ async function main(): Promise<void> {
     }
 
     if (cfg.video.generateMetadata !== false) {
+      const isShort = height > width;
+      const themeTag = themeKey ? `#${themeKey.charAt(0).toUpperCase()}${themeKey.slice(1).replace(/[^a-zA-Z0-9]/g, "")}` : "#Storytime";
+      const hashtags = Array.from(
+        new Set([
+          "#KidsStories",
+          "#MoralStory",
+          themeKey === "bedtime" || themeKey === "peaceful" ? "#BedtimeStory" : "#AnimatedStory",
+          ...(isShort ? ["#Shorts"] : []),
+          themeTag === "#Storytime" ? "#Storytime" : themeTag,
+        ]),
+      ).slice(0, 5);
+      const hookLines = storyboard.scenes.slice(0, 2).map((s) => s.narration.trim()).join(" ");
+      const endingLine = storyboard.scenes.length > 2 ? storyboard.scenes[storyboard.scenes.length - 1]!.narration.trim() : "";
+      const chapterBlock = chapters.map((c) => `${c.time} ${c.label}`).join("\n");
+      const youtubeDescription = [
+        hookLines,
+        endingLine && endingLine !== hookLines ? endingLine : "",
+        chapterBlock ? `Chapters:\n${chapterBlock}` : "",
+        hashtags.join(" "),
+      ]
+        .filter(Boolean)
+        .join("\n\n");
       const metadata = {
         title: storyboard.title,
         file: finalName,
@@ -1139,8 +1161,17 @@ async function main(): Promise<void> {
         duration_sec: Number(totalDur.toFixed(2)),
         madeForKids: true,
         chapters,
-        description: storyboard.scenes.map((s) => s.narration).join(" "),
-        tags: ["kids story", "bedtime story", "moral story", themeKey ?? "animation", "storytime"].filter(Boolean),
+        hashtags,
+        description: youtubeDescription,
+        fullNarration: storyboard.scenes.map((s) => s.narration).join(" "),
+        tags: [
+          "kids story",
+          "moral story",
+          "storytime for kids",
+          themeKey === "bedtime" || themeKey === "peaceful" ? "bedtime story for kids" : "animated story for kids",
+          isShort ? "kids shorts" : "kids video",
+          themeKey ?? "animation",
+        ].filter(Boolean),
         generatedAt: new Date().toISOString(),
       };
       await Bun.write(join(paths.outDir, "metadata.json"), JSON.stringify(metadata, null, 2) + "\n");
