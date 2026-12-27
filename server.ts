@@ -173,7 +173,11 @@ function summarizeEpisode(slug: string) {
   const outputs = listFiles(join(dir, "out"), [".mp4"]);
   const hasVideo = outputs.length > 0;
   let status = st?.status ?? (hasVideo ? "done" : "draft");
-  if (activeJob?.status === "running" && activeJob.slug === slug) status = "running";
+  if (activeJob?.status === "running" && activeJob.slug === slug) {
+    status = "running";
+  } else if (status === "running") {
+    status = "idle";
+  }
   return {
     slug,
     title: sb?.title ?? slug,
