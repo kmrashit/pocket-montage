@@ -42,17 +42,18 @@
   "image": {
     "model": "./models/img/sdxs-512-tinySDdistilled_Q8_0.gguf",
     "taesd": "./models/img/taesd.safetensors",
-    "stylePrefix": "cozy 3D animated storybook film still, natural soft daylight, realistic fur and fabric texture, muted earthy colors, cinematic shallow depth of field",
-    "negativePrompt": "neon, oversaturated, harsh colors, scary, gore, dark horror, text, watermark, signature, blurry, deformed, extra limbs",
+    "stylePrefix": "cute charming 2D-3D animated children's picture book illustration, soft rounded friendly shapes, clear symmetrical sparkling cartoon eyes, gentle warm expression, muted natural pastel colors, soft warm daylight, clean background",
+    "negativePrompt": "weird eyes, asymmetrical eyes, mismatched eyes, cross-eyed, scary stare, creepy, uncanny valley, realistic human eyes, deformed face, ugly, scary, horror, gore, neon, oversaturated, dark shadows, text, watermark, signature, blurry, extra limbs, two animals",
     "width": 512,
     "height": 512,
     "steps": 1,
     "cfgScale": 1,
     "threads": 4,
     "seedBase": 42,
-    "candidates": 1
+    "candidates": 2
   },
   "video": {
+    "defaultResolution": "1080x1920",
     "preset": "veryfast",
     "crf": 23,
     "zoomPreScale": 1.25,

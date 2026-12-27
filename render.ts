@@ -123,6 +123,7 @@ interface Config {
     candidates: number;
   };
   video: {
+    defaultResolution?: string;
     preset: string;
     crf: number;
     zoomPreScale: number;
@@ -501,7 +502,7 @@ async function generateStoryboard(
   if (!existsSync(cfg.llm.model)) throw new Error(`Missing LLM model ${cfg.llm.model}`);
   if (!existsSync(cfg.paths.storyboardSchema)) throw new Error(`Missing schema ${cfg.paths.storyboardSchema}`);
 
-  const resolution = opts?.resolution ?? "1080x1920";
+  const resolution = opts?.resolution ?? cfg.video.defaultResolution ?? "1080x1920";
   const theme = opts?.theme ?? "forest";
   const targetScenes = opts?.targetScenes ?? 6;
 

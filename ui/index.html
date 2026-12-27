@@ -201,8 +201,8 @@
         <div class="field" style="flex:1">
           <label>Format</label>
           <select name="resolution">
+            <option value="1080x1920" selected>1080x1920 (Shorts 9:16)</option>
             <option value="1920x1080">1920x1080 (Full HD 16:9)</option>
-            <option value="1080x1920">1080x1920 (Shorts 9:16)</option>
           </select>
         </div>
         <div class="field" style="flex:1">
@@ -215,8 +215,8 @@
       <div class="field" style="margin-bottom:9px">
         <label>Target Length</label>
         <select name="scenes">
-          <option value="6">Short (~45s · 6 scenes)</option>
-          <option value="12" selected>Full Story (~2 min · 12 scenes)</option>
+          <option value="6" selected>Short (~45s · 6 scenes)</option>
+          <option value="12">Full Story (~2 min · 12 scenes)</option>
           <option value="18">Full Story (~3 min · 18 scenes)</option>
         </select>
       </div>
@@ -381,7 +381,7 @@ function renderDetail() {
           <label>Candidates / scene</label>
           <select id="runCand">
             <option value="1">1 (fast)</option>
-            <option value="2">2 options</option>
+            <option value="2" selected>2 options</option>
             <option value="3">3 options</option>
             <option value="4">4 options</option>
           </select>
