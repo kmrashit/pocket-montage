@@ -6,6 +6,7 @@ type Motion = "zoom_in" | "zoom_out" | "pan_left" | "pan_right";
 interface VoiceConfig {
   model: string;
   lengthScale: number;
+  pitch?: number;
 }
 
 interface ThemeConfig {
@@ -27,6 +28,7 @@ interface CastMember {
     speaker?: string;
     model?: string;
     lengthScale?: number;
+    pitch?: number;
   };
 }
 
@@ -326,6 +328,7 @@ function resolveVoice(
       voice: {
         model: castVoice.model,
         lengthScale: castVoice.lengthScale ?? 1.0,
+        pitch: castVoice.pitch ?? 1.0,
       },
     };
   }
@@ -337,6 +340,7 @@ function resolveVoice(
       voice: {
         model: base.model,
         lengthScale: castVoice?.lengthScale ?? base.lengthScale,
+        pitch: castVoice?.pitch ?? base.pitch ?? 1.0,
       },
     };
   }
@@ -701,11 +705,13 @@ async function main(): Promise<void> {
       if (!existsSync(wavPath) && existsSync(cfg.bins.piper)) {
         const { name, voice } = resolveVoice(cfg, scene.speaker, cast);
         if (existsSync(voice.model)) {
+          const pitch = voice.pitch ?? 1.0;
           state.stage = "tts";
           state.progressPct = sceneBasePct + 2;
           state.message = `Synthesizing voice for scene ${tag} (${name})...`;
           writeState(paths.statePath, state);
-          console.log(`\n[TTS] Synthesizing scene ${tag} (voice=${name}, scale=${voice.lengthScale})...`);
+          console.log(`\n[TTS] Synthesizing scene ${tag} (voice=${name}, scale=${voice.lengthScale}, pitch=${pitch})...`);
+          const rawWav = Math.abs(pitch - 1.0) > 0.01 ? `${wavPath}.raw.wav` : wavPath;
           const tts = await runCmd(
             [
               cfg.bins.piper,
@@ -714,11 +720,18 @@ async function main(): Promise<void> {
               "--length_scale",
               String(voice.lengthScale),
               "--output_file",
-              wavPath,
+              rawWav,
             ],
             scene.narration,
           );
           if (!tts.ok) throw new Error(`piper failed on scene ${tag}: ${tts.stderr}`);
+          if (rawWav !== wavPath) {
+            const tempo = (1 / pitch).toFixed(4);
+            const pitchFilter = `asetrate=22050*${pitch.toFixed(3)},aresample=22050,atempo=${tempo},highpass=f=110`;
+            const pf = await runCmd(["ffmpeg", "-y", "-i", rawWav, "-af", pitchFilter, wavPath]);
+            try { await Bun.file(rawWav).delete(); } catch {}
+            if (!pf.ok) throw new Error(`ffmpeg pitch shift failed on scene ${tag}: ${pf.stderr}`);
+          }
         } else {
           console.warn(`[SKIP] Scene ${tag}: missing TTS model ${voice.model}`);
         }
