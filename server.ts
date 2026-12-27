@@ -502,6 +502,134 @@ const server = Bun.serve({
         return Response.json({ ok: true, pid: proc.pid });
       }
 
+      if (req.method === "POST" && sub === "regen-scene") {
+        if (activeJob?.status === "running") {
+          return Response.json({ error: `Already running ${activeJob.slug}` }, { status: 409 });
+        }
+        const body = (await req.json().catch(() => ({}))) as {
+          sceneId?: number;
+          seed?: number;
+          prompt?: string;
+        };
+        const sceneId = Number(body.sceneId);
+        if (!Number.isInteger(sceneId) || sceneId < 1) {
+          return Response.json({ error: "Invalid sceneId" }, { status: 400 });
+        }
+        const dir = join(EPISODES_DIR, slug);
+        const sbPath = join(dir, "storyboard.json");
+        const sb = readJson<{
+          scenes?: Array<{
+            id: number;
+            visual_prompt: string;
+            characters?: string[];
+            seed?: number;
+          }>;
+        }>(sbPath);
+        const scene = sb?.scenes?.find((s) => s.id === sceneId);
+        if (!scene) {
+          return Response.json({ error: `Scene ${sceneId} not found` }, { status: 404 });
+        }
+
+        const cfg = readJson<{
+          bins: { sd: string };
+          image: {
+            model: string;
+            taesd?: string;
+            stylePrefix?: string;
+            negativePrompt?: string;
+            width: number;
+            height: number;
+            steps: number;
+            cfgScale: number;
+            threads: number;
+          };
+        }>(CONFIG_PATH);
+        if (!cfg || !existsSync(cfg.bins.sd) || !existsSync(cfg.image.model)) {
+          return Response.json({ error: "sd-cli or image model missing" }, { status: 500 });
+        }
+
+        if (typeof body.prompt === "string" && body.prompt.trim()) {
+          scene.visual_prompt = body.prompt.trim();
+        }
+        const newSeed =
+          Number.isInteger(body.seed) && Number(body.seed) >= 0
+            ? Number(body.seed)
+            : Math.floor(Math.random() * 900000) + 10000;
+        scene.seed = newSeed;
+        writeFileSync(sbPath, JSON.stringify(sb, null, 2) + "\n");
+
+        const castRaw = readJson<{ characters?: Record<string, { visual_lock?: string; negative_prompt?: string }> }>(
+          join(dir, "cast.json"),
+        );
+        const castMap = castRaw?.characters ?? {};
+        const primaryKey = scene.characters?.[0]?.toLowerCase();
+        const primary = primaryKey ? castMap[primaryKey] : undefined;
+
+        const promptParts = [cfg.image.stylePrefix?.trim(), primary?.visual_lock?.trim(), scene.visual_prompt].filter(Boolean);
+        const negParts = [cfg.image.negativePrompt?.trim(), primary?.negative_prompt?.trim()].filter(Boolean);
+
+        const tag = String(sceneId).padStart(2, "0");
+        const scenesDir = join(dir, "scenes");
+        mkdirSync(scenesDir, { recursive: true });
+        const outImg = join(scenesDir, `scene_${tag}.png`);
+        const staleClip = join(scenesDir, `clip_${tag}.mp4`);
+
+        const args = [
+          cfg.bins.sd,
+          "-m",
+          cfg.image.model,
+          "-p",
+          promptParts.join(", "),
+          "--steps",
+          String(cfg.image.steps),
+          "--cfg-scale",
+          String(cfg.image.cfgScale),
+          "-W",
+          String(cfg.image.width),
+          "-H",
+          String(cfg.image.height),
+          "-t",
+          String(cfg.image.threads),
+          "-s",
+          String(newSeed),
+          "-o",
+          outImg,
+        ];
+        if (negParts.length) args.push("-n", negParts.join(", "));
+        if (cfg.image.taesd) args.push("--taesd", cfg.image.taesd);
+
+        episodeLogs.set(slug, [`[IMG] Re-rendering scene ${tag} (seed=${newSeed})...`, `$ ${cfg.bins.sd} ... -s ${newSeed} -o ${outImg}`]);
+        const proc = Bun.spawn(args, { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
+        activeJob = {
+          slug,
+          pid: proc.pid,
+          status: "running",
+          stage: "img",
+          progressPct: 20,
+          message: `Re-rendering scene ${tag} (seed=${newSeed})...`,
+          startedAtMs: Date.now(),
+          proc,
+          child: null,
+        };
+        pipeLines(proc.stdout, slug);
+        pipeLines(proc.stderr, slug);
+        proc.exited.then((code) => {
+          if (!activeJob || activeJob.pid !== proc.pid) return;
+          if (code === 0 && existsSync(staleClip)) {
+            try { Bun.file(staleClip).delete(); } catch {}
+          }
+          if (activeJob.status === "running") {
+            activeJob.status = code === 0 ? "done" : "error";
+            activeJob.progressPct = code === 0 ? 100 : activeJob.progressPct;
+            activeJob.message = code === 0 ? `Scene ${tag} image updated (seed=${newSeed})` : `Exited with code ${code}`;
+          }
+          activeJob.child = null;
+          activeJob.proc = undefined;
+          appendLog(slug, `[UI] Scene ${tag} re-render exited with code ${code}`);
+        });
+        return Response.json({ ok: true, seed: newSeed, pid: proc.pid });
+      }
+
       if (req.method === "POST" && sub === "export") {
         const res = Bun.spawnSync(["bun", "run", "export.ts", "--project", join("episodes", slug)], { cwd: ROOT });
         const out = res.stdout.toString() + res.stderr.toString();

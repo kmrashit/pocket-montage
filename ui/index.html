@@ -449,15 +449,28 @@ function renderDetail() {
               <strong class="mono">#${tag}</strong>
               ${s.speaker ? `<span class="badge">${esc(s.speaker)}</span>` : ""}
               <span class="badge">${esc(s.motion)}</span>
-              <span class="muted mono" style="font-size:11px">${s.duration_sec}s</span>
+              <span class="muted mono" style="font-size:11px">${s.duration_sec}s${s.seed !== undefined ? ` · seed ${s.seed}` : ""}</span>
             </div>
-            ${s.candidate ? `<span class="badge done">picked #${s.candidate}</span>` : ""}
+            <div class="row">
+              ${s.candidate ? `<span class="badge done">picked #${s.candidate}</span>` : ""}
+              <button class="btn btn-sm" data-regen="${s.id}" ${anyRunning ? "disabled" : ""}>↻ Re-render</button>
+            </div>
           </div>
           <div class="scene-body">
             ${img ? `<img class="thumb" src="/api/episodes/${esc(d.slug)}/file/scenes/${esc(img)}?v=${Date.now()}" alt="scene ${tag}" />` : `<div class="thumb" style="display:grid;place-items:center;font-size:11px;color:var(--muted-fg)">No image</div>`}
             <div>
               <div style="margin-bottom:4px">${esc(s.narration)}</div>
               <div class="muted" style="font-size:11.5px">${esc(s.visual_prompt)}</div>
+              <details style="margin-top:6px">
+                <summary class="muted" style="font-size:11px;cursor:pointer">Edit prompt &amp; seed</summary>
+                <div style="margin-top:6px;display:flex;flex-direction:column;gap:6px">
+                  <textarea class="input" rows="2" id="prompt_${s.id}" style="font-size:12px">${esc(s.visual_prompt)}</textarea>
+                  <div class="row">
+                    <input class="input mono" id="seed_${s.id}" type="number" placeholder="auto new seed" style="max-width:150px;font-size:12px" />
+                    <button class="btn btn-primary btn-sm" data-regen-edit="${s.id}" ${anyRunning ? "disabled" : ""}>Save &amp; Re-render</button>
+                  </div>
+                </div>
+              </details>
               ${wav ? `<audio controls preload="none" src="/api/episodes/${esc(d.slug)}/file/audio/${esc(wav)}"></audio>` : ""}
               ${cands.length ? `
                 <div class="cands">
@@ -523,6 +536,8 @@ function renderDetail() {
   const clearBtn = $("btnClearLog");
   if (clearBtn) clearBtn.addEventListener("click", () => { lastLogs = []; $("liveLog").textContent = "(cleared)"; });
   pane.querySelectorAll("[data-cand]").forEach((b) => b.addEventListener("click", () => pickCandidate(Number(b.dataset.scene), Number(b.dataset.cand))));
+  pane.querySelectorAll("[data-regen]").forEach((b) => b.addEventListener("click", () => regenScene(Number(b.dataset.regen), false)));
+  pane.querySelectorAll("[data-regen-edit]").forEach((b) => b.addEventListener("click", () => regenScene(Number(b.dataset.regenEdit), true)));
 }
 
 async function fetchEpisodes() {
@@ -593,6 +608,27 @@ async function pickCandidate(sceneId, candidate) {
   if (!res.ok) { toast(data.error || "Pick failed"); return; }
   toast(`Scene ${sceneId} -> candidate #${candidate}`);
   await selectEpisode(selectedSlug, true);
+}
+
+async function regenScene(sceneId, withEdits) {
+  if (!selectedSlug) return;
+  const payload = { sceneId };
+  if (withEdits) {
+    const pEl = $(`prompt_${sceneId}`);
+    const sEl = $(`seed_${sceneId}`);
+    if (pEl && pEl.value.trim()) payload.prompt = pEl.value.trim();
+    if (sEl && sEl.value.trim()) payload.seed = Number(sEl.value.trim());
+  }
+  const res = await fetch(`/api/episodes/${encodeURIComponent(selectedSlug)}/regen-scene`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) { toast(data.error || "Re-render failed"); return; }
+  toast(`Re-rendering scene ${sceneId} (seed ${data.seed})...`);
+  activeTab = "logs";
+  renderDetail();
 }
 
 function connectStream() {
