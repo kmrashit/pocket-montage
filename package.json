@@ -4,6 +4,7 @@
   "type": "module",
   "private": true,
   "scripts": {
+    "ui": "bun run server.ts",
     "check": "bun run render.ts --check",
     "plan": "bun run render.ts --plan-only --prompt",
     "candidates": "bun run render.ts --candidates-only --candidates",

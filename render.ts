@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from "fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { basename, join } from "path";
 
 type Motion = "zoom_in" | "zoom_out" | "pan_left" | "pan_right";
@@ -16,9 +16,28 @@ interface ThemeConfig {
   brightness?: number;
 }
 
+interface CastMember {
+  id: string;
+  name: string;
+  visual_lock?: string;
+  negative_prompt?: string;
+  seed_base?: number;
+  tone?: string;
+  voice?: {
+    speaker?: string;
+    model?: string;
+    lengthScale?: number;
+  };
+}
+
+interface CastFile {
+  characters: Record<string, CastMember>;
+}
+
 interface Scene {
   id: number;
   speaker?: string;
+  characters?: string[];
   narration: string;
   visual_prompt: string;
   seed?: number;
@@ -35,6 +54,31 @@ interface Storyboard {
   theme?: string;
   bgm?: string;
   scenes: Scene[];
+}
+
+interface ProjectPaths {
+  root: string | null;
+  storyboard: string;
+  scenesDir: string;
+  candidatesDir: string;
+  audioDir: string;
+  outDir: string;
+  castPath: string | null;
+  statePath: string | null;
+}
+
+interface RenderState {
+  status: "idle" | "running" | "done" | "error";
+  stage: "preflight" | "plan" | "tts" | "img" | "vfx" | "mux" | "done" | "error";
+  currentScene: number | null;
+  completedScenes: number[];
+  totalScenes: number;
+  progressPct: number;
+  message: string;
+  outputFile?: string;
+  startedAt: string;
+  updatedAt: string;
+  error?: string;
 }
 
 interface Config {
@@ -108,6 +152,59 @@ function loadConfig(): Config {
   return cfg;
 }
 
+function getFlagValue(flag: string): string | null {
+  const idx = Bun.argv.indexOf(flag);
+  return idx !== -1 && Bun.argv[idx + 1] ? Bun.argv[idx + 1]! : null;
+}
+
+function resolveProjectPaths(cfg: Config, projectDir: string | null): ProjectPaths {
+  if (!projectDir) {
+    return {
+      root: null,
+      storyboard: cfg.paths.storyboard,
+      scenesDir: cfg.paths.scenesDir,
+      candidatesDir: cfg.paths.candidatesDir,
+      audioDir: cfg.paths.audioDir,
+      outDir: cfg.paths.outDir,
+      castPath: null,
+      statePath: null,
+    };
+  }
+  return {
+    root: projectDir,
+    storyboard: join(projectDir, "storyboard.json"),
+    scenesDir: join(projectDir, "scenes"),
+    candidatesDir: join(projectDir, "scenes", "candidates"),
+    audioDir: join(projectDir, "audio"),
+    outDir: join(projectDir, "out"),
+    castPath: join(projectDir, "cast.json"),
+    statePath: join(projectDir, "state.json"),
+  };
+}
+
+function loadCast(castPath: string | null): Record<string, CastMember> {
+  if (!castPath || !existsSync(castPath)) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(castPath, "utf-8")) as CastFile | Record<string, CastMember>;
+    if ("characters" in parsed && parsed.characters && typeof parsed.characters === "object") {
+      return parsed.characters as Record<string, CastMember>;
+    }
+    return parsed as Record<string, CastMember>;
+  } catch {
+    return {};
+  }
+}
+
+function writeState(statePath: string | null, state: RenderState): void {
+  if (!statePath) return;
+  try {
+    state.updatedAt = new Date().toISOString();
+    writeFileSync(statePath, JSON.stringify(state, null, 2) + "\n");
+  } catch {
+    // Non-fatal state write error
+  }
+}
+
 function slugify(text: string): string {
   return (
     text
@@ -158,11 +255,6 @@ function parseResolution(res: string): { width: number; height: number } {
     throw new Error(`Invalid resolution "${res}", expected WIDTHxHEIGHT (e.g. 1080x1920)`);
   }
   return { width: Number(match[1]), height: Number(match[2]) };
-}
-
-function getFlagValue(flag: string): string | null {
-  const idx = Bun.argv.indexOf(flag);
-  return idx !== -1 && Bun.argv[idx + 1] ? Bun.argv[idx + 1]! : null;
 }
 
 function hasBinary(cmd: string): boolean {
@@ -216,14 +308,36 @@ async function getMediaDurationSec(filePath: string): Promise<number | null> {
   return res.ok && Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
-function resolveVoice(cfg: Config, speaker?: string): { name: string; voice: VoiceConfig } {
+function resolveVoice(
+  cfg: Config,
+  speaker: string | undefined,
+  cast: Record<string, CastMember>,
+): { name: string; voice: VoiceConfig } {
   const requested = speaker?.trim().toLowerCase();
-  if (requested && cfg.tts.voices[requested] && existsSync(cfg.tts.voices[requested]!.model)) {
-    return { name: requested, voice: cfg.tts.voices[requested]! };
+  const castVoice = requested ? cast[requested]?.voice : undefined;
+  if (castVoice?.model && existsSync(castVoice.model)) {
+    return {
+      name: requested!,
+      voice: {
+        model: castVoice.model,
+        lengthScale: castVoice.lengthScale ?? 1.0,
+      },
+    };
   }
-  if (requested && cfg.tts.voices[requested]) {
+  const voiceKey = (castVoice?.speaker ?? requested)?.toLowerCase();
+  if (voiceKey && cfg.tts.voices[voiceKey] && existsSync(cfg.tts.voices[voiceKey]!.model)) {
+    const base = cfg.tts.voices[voiceKey]!;
+    return {
+      name: voiceKey,
+      voice: {
+        model: base.model,
+        lengthScale: castVoice?.lengthScale ?? base.lengthScale,
+      },
+    };
+  }
+  if (voiceKey && cfg.tts.voices[voiceKey]) {
     console.warn(
-      `[WARN] Voice "${requested}" model missing (${cfg.tts.voices[requested]!.model}); falling back to "${cfg.tts.defaultVoice}".`,
+      `[WARN] Voice "${voiceKey}" model missing (${cfg.tts.voices[voiceKey]!.model}); falling back to "${cfg.tts.defaultVoice}".`,
     );
   }
   const fallback = cfg.tts.voices[cfg.tts.defaultVoice];
@@ -233,10 +347,32 @@ function resolveVoice(cfg: Config, speaker?: string): { name: string; voice: Voi
   return { name: cfg.tts.defaultVoice, voice: fallback };
 }
 
-function buildImagePrompt(cfg: Config, scenePrompt: string): string {
-  const prefix = cfg.image.stylePrefix.trim();
-  if (!prefix) return scenePrompt;
-  return `${prefix}, ${scenePrompt}`;
+function buildImagePrompt(
+  cfg: Config,
+  scene: Scene,
+  cast: Record<string, CastMember>,
+): { prompt: string; negative: string; seedBase: number } {
+  const parts: string[] = [];
+  if (cfg.image.stylePrefix.trim()) parts.push(cfg.image.stylePrefix.trim());
+
+  const negParts: string[] = [];
+  if (cfg.image.negativePrompt.trim()) negParts.push(cfg.image.negativePrompt.trim());
+
+  let seedBase = cfg.image.seedBase + scene.id * 100;
+  const charKeys = scene.characters ?? [];
+  if (charKeys.length > 0) {
+    const primary = cast[charKeys[0]!.toLowerCase()];
+    if (primary?.visual_lock) parts.push(primary.visual_lock);
+    if (primary?.negative_prompt) negParts.push(primary.negative_prompt);
+    if (typeof primary?.seed_base === "number") seedBase = primary.seed_base + scene.id * 10;
+  }
+
+  parts.push(scene.visual_prompt);
+  return {
+    prompt: parts.join(", "),
+    negative: negParts.join(", "),
+    seedBase: scene.seed ?? seedBase,
+  };
 }
 
 function buildVideoFilter(
@@ -250,7 +386,6 @@ function buildVideoFilter(
   contrast: number,
   brightness: number,
 ): string {
-  // Cover-scale & center-crop to exact target aspect ratio first so zoompan never stretches.
   const preW = Math.round(width * preScale);
   const preH = Math.round(height * preScale);
   const base = `scale=${preW}:${preH}:force_original_aspect_ratio=increase,crop=${preW}:${preH}`;
@@ -275,7 +410,7 @@ function buildVideoFilter(
   return `${base},zoompan=z='${zExpr}':x='${xExpr}':y='${yExpr}':d=${frames}:s=${width}x${height}:fps=${fps},${grade}`;
 }
 
-function runPreflight(cfg: Config): void {
+function runPreflight(cfg: Config, paths: ProjectPaths): void {
   const availMB = getAvailableMemMB();
   const voiceStatus = Object.entries(cfg.tts.voices)
     .map(([name, v]) => `${name}=${existsSync(v.model) ? "OK" : "MISSING"}`)
@@ -286,6 +421,7 @@ function runPreflight(cfg: Config): void {
 
   console.log("=== pocket-montage preflight check ===");
   console.log(`Config:    ${CONFIG_PATH}`);
+  if (paths.root) console.log(`Project:   ${paths.root}`);
   console.log(`Runtime:   Bun ${Bun.version} (${process.arch}/${process.platform})`);
   console.log(`RAM avail: ${availMB !== null ? `${availMB} MiB` : "unknown"}`);
   console.log(`ffmpeg:    ${hasBinary("ffmpeg") ? "OK" : "MISSING"}`);
@@ -295,7 +431,7 @@ function runPreflight(cfg: Config): void {
   console.log(`piper:     ${existsSync(cfg.bins.piper) ? "OK" : "MISSING"}`);
   console.log(`voices:    ${voiceStatus}`);
   console.log(`themes:    ${themeStatus}`);
-  console.log(`storyboard:${existsSync(cfg.paths.storyboard) ? " OK" : " MISSING"}`);
+  console.log(`storyboard:${existsSync(paths.storyboard) ? " OK" : " MISSING"}`);
   console.log(
     `Tuning:    llm -t ${cfg.llm.threads} -c ${cfg.llm.ctxSize} -lm ${cfg.llm.loadMode} -fit ${cfg.llm.fit} | sd -t ${cfg.image.threads} ${cfg.image.width}x${cfg.image.height} steps=${cfg.image.steps} cand=${cfg.image.candidates} | x264 ${cfg.video.preset} crf=${cfg.video.crf} sat=${cfg.video.saturation}`,
   );
@@ -329,7 +465,7 @@ function validateStoryboard(raw: unknown): Storyboard {
   return sb as Storyboard;
 }
 
-async function generateStoryboard(cfg: Config, storyPrompt: string): Promise<void> {
+async function generateStoryboard(cfg: Config, paths: ProjectPaths, storyPrompt: string): Promise<void> {
   if (!existsSync(cfg.bins.llama)) throw new Error(`Missing ${cfg.bins.llama}`);
   if (!existsSync(cfg.llm.model)) throw new Error(`Missing LLM model ${cfg.llm.model}`);
   if (!existsSync(cfg.paths.storyboardSchema)) throw new Error(`Missing schema ${cfg.paths.storyboardSchema}`);
@@ -362,19 +498,20 @@ async function generateStoryboard(cfg: Config, storyPrompt: string): Promise<voi
   ];
   if (cfg.llm.singleTurn) args.push("-st");
 
-  console.log(`\n[LLM] Generating ${cfg.paths.storyboard}...`);
+  console.log(`\n[LLM] Generating ${paths.storyboard}...`);
   const res = await runCmd(args);
   if (!res.ok) throw new Error(`llama-cli failed: ${res.stderr}`);
 
   const jsonText = extractJsonObject(res.stdout);
   const parsed = validateStoryboard(JSON.parse(jsonText));
-  await Bun.write(cfg.paths.storyboard, JSON.stringify(parsed, null, 2) + "\n");
+  await Bun.write(paths.storyboard, JSON.stringify(parsed, null, 2) + "\n");
   console.log(`[LLM] Saved storyboard "${parsed.title}" (${parsed.scenes.length} scenes)`);
 }
 
 async function generateSceneImage(
   cfg: Config,
   prompt: string,
+  negative: string,
   seed: number,
   outPath: string,
 ): Promise<void> {
@@ -399,7 +536,7 @@ async function generateSceneImage(
     "-o",
     outPath,
   ];
-  if (cfg.image.negativePrompt) sdArgs.push("-n", cfg.image.negativePrompt);
+  if (negative) sdArgs.push("-n", negative);
   if (cfg.image.taesd) sdArgs.push("--taesd", cfg.image.taesd);
 
   const sd = await runCmd(sdArgs);
@@ -408,263 +545,319 @@ async function generateSceneImage(
 
 async function main(): Promise<void> {
   const cfg = loadConfig();
+  const projectDir = getFlagValue("--project");
+  const paths = resolveProjectPaths(cfg, projectDir);
 
   if (Bun.argv.includes("--check")) {
-    runPreflight(cfg);
+    runPreflight(cfg, paths);
     return;
   }
 
-  runPreflight(cfg);
+  runPreflight(cfg, paths);
 
-  const promptArg = getFlagValue("--prompt");
-  if (promptArg) {
-    await generateStoryboard(cfg, promptArg);
-    if (Bun.argv.includes("--plan-only")) return;
-  }
+  const nowIso = new Date().toISOString();
+  const state: RenderState = {
+    status: "running",
+    stage: "preflight",
+    currentScene: null,
+    completedScenes: [],
+    totalScenes: 0,
+    progressPct: 0,
+    message: "Starting pipeline...",
+    startedAt: nowIso,
+    updatedAt: nowIso,
+  };
 
-  if (!hasBinary("ffmpeg")) {
-    console.error("\n[ERROR] ffmpeg is required. Install it with: apt install -y --no-install-recommends ffmpeg");
-    process.exit(1);
-  }
-  if (!existsSync(cfg.paths.storyboard)) {
-    console.error(`\n[ERROR] Missing ${cfg.paths.storyboard}`);
-    process.exit(1);
-  }
-
-  mkdirSync(cfg.paths.scenesDir, { recursive: true });
-  mkdirSync(cfg.paths.candidatesDir, { recursive: true });
-  mkdirSync(cfg.paths.audioDir, { recursive: true });
-  mkdirSync(cfg.paths.outDir, { recursive: true });
-
-  const storyboard = validateStoryboard(JSON.parse(readFileSync(cfg.paths.storyboard, "utf-8")));
-  const { width, height } = parseResolution(storyboard.resolution);
-
-  const candArg = getFlagValue("--candidates");
-  const candidateCount = candArg ? Math.max(1, Number.parseInt(candArg, 10)) : Math.max(1, cfg.image.candidates);
-  const candidatesOnly = Bun.argv.includes("--candidates-only");
-  const forceImages = Bun.argv.includes("--regen-images");
-
-  const themeKey = (getFlagValue("--theme") ?? storyboard.theme)?.trim().toLowerCase();
-  const theme = themeKey ? cfg.themes[themeKey] : undefined;
-  if (themeKey && !theme) {
-    console.warn(`[WARN] Unknown theme "${themeKey}" in config.json; using default video/audio settings.`);
-  }
-
-  const saturation = theme?.saturation ?? cfg.video.saturation;
-  const contrast = theme?.contrast ?? cfg.video.contrast;
-  const brightness = theme?.brightness ?? cfg.video.brightness;
-  const bgmPath = storyboard.bgm ?? theme?.bgm;
-  const bgmVolume = theme?.bgmVolume ?? cfg.video.bgmVolume;
-
-  const clipPaths: string[] = [];
-
-  for (const scene of storyboard.scenes) {
-    const tag = padId(scene.id);
-    const imgPath = join(cfg.paths.scenesDir, `scene_${tag}.png`);
-    const wavPath = join(cfg.paths.audioDir, `scene_${tag}.wav`);
-    const clipPath = join(cfg.paths.scenesDir, `clip_${tag}.mp4`);
-
-    // Stage 3 (Candidates mode): render multiple seeded options to pick the best one
-    if (existsSync(cfg.bins.sd) && existsSync(cfg.image.model)) {
-      const baseSeed = scene.seed ?? cfg.image.seedBase + scene.id * 100;
-      const styledPrompt = buildImagePrompt(cfg, scene.visual_prompt);
-
-      if (candidateCount > 1 || candidatesOnly) {
-        for (let c = 1; c <= candidateCount; c++) {
-          const candPath = join(cfg.paths.candidatesDir, `scene_${tag}_c${c}.png`);
-          if (!existsSync(candPath) || forceImages) {
-            console.log(`\n[IMG] Rendering scene ${tag} candidate ${c}/${candidateCount} (seed=${baseSeed + c - 1})...`);
-            await generateSceneImage(cfg, styledPrompt, baseSeed + c - 1, candPath);
-          }
-        }
-        if (scene.candidate) {
-          const chosen = join(cfg.paths.candidatesDir, `scene_${tag}_c${scene.candidate}.png`);
-          if (existsSync(chosen)) {
-            copyFileSync(chosen, imgPath);
-            console.log(`[PICK] Scene ${tag} -> candidate ${scene.candidate}`);
-          } else {
-            console.warn(`[WARN] Scene ${tag}: candidate ${scene.candidate} not found at ${chosen}`);
-          }
-        } else if (!existsSync(imgPath)) {
-          const first = join(cfg.paths.candidatesDir, `scene_${tag}_c1.png`);
-          if (existsSync(first)) copyFileSync(first, imgPath);
-        }
-        if (candidatesOnly) continue;
-      } else if (!existsSync(imgPath) || forceImages) {
-        console.log(`\n[IMG] Rendering scene ${tag} (seed=${baseSeed})...`);
-        await generateSceneImage(cfg, styledPrompt, baseSeed, imgPath);
+  try {
+    const promptArg = getFlagValue("--prompt");
+    if (promptArg) {
+      state.stage = "plan";
+      state.message = "Generating storyboard via llama-cli...";
+      writeState(paths.statePath, state);
+      await generateStoryboard(cfg, paths, promptArg);
+      if (Bun.argv.includes("--plan-only")) {
+        state.status = "done";
+        state.stage = "done";
+        state.progressPct = 100;
+        state.message = "Storyboard generated";
+        writeState(paths.statePath, state);
+        return;
       }
     }
 
-    // Stage 2: Voiceover (TTS) with per-scene speaker voice selection
-    if (!existsSync(wavPath) && existsSync(cfg.bins.piper)) {
-      const { name, voice } = resolveVoice(cfg, scene.speaker);
-      if (existsSync(voice.model)) {
-        console.log(`\n[TTS] Synthesizing scene ${tag} (voice=${name}, scale=${voice.lengthScale})...`);
-        const tts = await runCmd(
-          [
-            cfg.bins.piper,
-            "--model",
-            voice.model,
-            "--length_scale",
-            String(voice.lengthScale),
-            "--output_file",
-            wavPath,
-          ],
-          scene.narration,
-        );
-        if (!tts.ok) throw new Error(`piper failed on scene ${tag}: ${tts.stderr}`);
+    if (!hasBinary("ffmpeg")) {
+      throw new Error("ffmpeg is required. Install it with: apt install -y --no-install-recommends ffmpeg");
+    }
+    if (!existsSync(paths.storyboard)) {
+      throw new Error(`Missing ${paths.storyboard}`);
+    }
+
+    mkdirSync(paths.scenesDir, { recursive: true });
+    mkdirSync(paths.candidatesDir, { recursive: true });
+    mkdirSync(paths.audioDir, { recursive: true });
+    mkdirSync(paths.outDir, { recursive: true });
+
+    const storyboard = validateStoryboard(JSON.parse(readFileSync(paths.storyboard, "utf-8")));
+    const cast = loadCast(paths.castPath);
+    const { width, height } = parseResolution(storyboard.resolution);
+
+    state.totalScenes = storyboard.scenes.length;
+    writeState(paths.statePath, state);
+
+    const candArg = getFlagValue("--candidates");
+    const candidateCount = candArg ? Math.max(1, Number.parseInt(candArg, 10)) : Math.max(1, cfg.image.candidates);
+    const candidatesOnly = Bun.argv.includes("--candidates-only");
+    const forceImages = Bun.argv.includes("--regen-images");
+
+    const themeKey = (getFlagValue("--theme") ?? storyboard.theme)?.trim().toLowerCase();
+    const theme = themeKey ? cfg.themes[themeKey] : undefined;
+    if (themeKey && !theme) {
+      console.warn(`[WARN] Unknown theme "${themeKey}" in config.json; using default video/audio settings.`);
+    }
+
+    const saturation = theme?.saturation ?? cfg.video.saturation;
+    const contrast = theme?.contrast ?? cfg.video.contrast;
+    const brightness = theme?.brightness ?? cfg.video.brightness;
+    const bgmPath = storyboard.bgm ?? theme?.bgm;
+    const bgmVolume = theme?.bgmVolume ?? cfg.video.bgmVolume;
+
+    const clipPaths: string[] = [];
+
+    for (let idx = 0; idx < storyboard.scenes.length; idx++) {
+      const scene = storyboard.scenes[idx]!;
+      const tag = padId(scene.id);
+      const imgPath = join(paths.scenesDir, `scene_${tag}.png`);
+      const wavPath = join(paths.audioDir, `scene_${tag}.wav`);
+      const clipPath = join(paths.scenesDir, `clip_${tag}.mp4`);
+      const sceneBasePct = Math.round((idx / storyboard.scenes.length) * 90);
+
+      state.currentScene = scene.id;
+
+      // Stage 2: Voiceover (TTS) first so timing matches real narration
+      if (!existsSync(wavPath) && existsSync(cfg.bins.piper)) {
+        const { name, voice } = resolveVoice(cfg, scene.speaker, cast);
+        if (existsSync(voice.model)) {
+          state.stage = "tts";
+          state.progressPct = sceneBasePct + 2;
+          state.message = `Synthesizing voice for scene ${tag} (${name})...`;
+          writeState(paths.statePath, state);
+          console.log(`\n[TTS] Synthesizing scene ${tag} (voice=${name}, scale=${voice.lengthScale})...`);
+          const tts = await runCmd(
+            [
+              cfg.bins.piper,
+              "--model",
+              voice.model,
+              "--length_scale",
+              String(voice.lengthScale),
+              "--output_file",
+              wavPath,
+            ],
+            scene.narration,
+          );
+          if (!tts.ok) throw new Error(`piper failed on scene ${tag}: ${tts.stderr}`);
+        } else {
+          console.warn(`[SKIP] Scene ${tag}: missing TTS model ${voice.model}`);
+        }
+      }
+
+      // Stage 3: Keyframes (single or multiple seeded candidates)
+      if (existsSync(cfg.bins.sd) && existsSync(cfg.image.model)) {
+        const { prompt: styledPrompt, negative, seedBase } = buildImagePrompt(cfg, scene, cast);
+
+        if (candidateCount > 1 || candidatesOnly) {
+          for (let c = 1; c <= candidateCount; c++) {
+            const candPath = join(paths.candidatesDir, `scene_${tag}_c${c}.png`);
+            if (!existsSync(candPath) || forceImages) {
+              state.stage = "img";
+              state.progressPct = Math.round(((idx + (c / candidateCount) * 0.65) / storyboard.scenes.length) * 90);
+              state.message = `Rendering scene ${tag} candidate ${c}/${candidateCount}...`;
+              writeState(paths.statePath, state);
+              console.log(`\n[IMG] Rendering scene ${tag} candidate ${c}/${candidateCount} (seed=${seedBase + c - 1})...`);
+              await generateSceneImage(cfg, styledPrompt, negative, seedBase + c - 1, candPath);
+            }
+          }
+          if (scene.candidate) {
+            const chosen = join(paths.candidatesDir, `scene_${tag}_c${scene.candidate}.png`);
+            if (existsSync(chosen)) {
+              copyFileSync(chosen, imgPath);
+              console.log(`[PICK] Scene ${tag} -> candidate ${scene.candidate}`);
+            } else {
+              console.warn(`[WARN] Scene ${tag}: candidate ${scene.candidate} not found at ${chosen}`);
+            }
+          } else if (!existsSync(imgPath)) {
+            const first = join(paths.candidatesDir, `scene_${tag}_c1.png`);
+            if (existsSync(first)) copyFileSync(first, imgPath);
+          }
+          if (candidatesOnly) {
+            state.completedScenes.push(scene.id);
+            state.progressPct = Math.round(((idx + 1) / storyboard.scenes.length) * 100);
+            writeState(paths.statePath, state);
+            continue;
+          }
+        } else if (!existsSync(imgPath) || forceImages) {
+          state.stage = "img";
+          state.progressPct = sceneBasePct + 5;
+          state.message = `Rendering keyframe for scene ${tag}...`;
+          writeState(paths.statePath, state);
+          console.log(`\n[IMG] Rendering scene ${tag} (seed=${seedBase})...`);
+          await generateSceneImage(cfg, styledPrompt, negative, seedBase, imgPath);
+        }
+      }
+
+      if (!existsSync(imgPath)) {
+        console.warn(`[SKIP] Scene ${tag}: no image at ${imgPath}.`);
+        continue;
+      }
+
+      // Stage 5a: Ken Burns VFX + natural color grade + padded narration
+      const narrationDur = await getMediaDurationSec(wavPath);
+      const duration = narrationDur
+        ? Math.max(scene.duration_sec, narrationDur + cfg.video.narrationPadSec)
+        : scene.duration_sec;
+      const frames = Math.max(1, Math.round(duration * storyboard.fps));
+      const vf = buildVideoFilter(
+        scene.motion,
+        width,
+        height,
+        storyboard.fps,
+        frames,
+        cfg.video.zoomPreScale,
+        saturation,
+        contrast,
+        brightness,
+      );
+
+      state.stage = "vfx";
+      state.progressPct = Math.round(((idx + 0.7) / storyboard.scenes.length) * 90);
+      state.message = `Encoding clip ${tag} (${duration.toFixed(1)}s, ${scene.motion})...`;
+      writeState(paths.statePath, state);
+      console.log(`\n[VFX] Building clip ${tag} (${duration.toFixed(2)}s, ${scene.motion}, sat=${saturation})...`);
+
+      const ffmpegArgs = ["-y", "-loop", "1", "-i", imgPath];
+      if (existsSync(wavPath)) {
+        ffmpegArgs.push("-i", wavPath);
       } else {
-        console.warn(`[SKIP] Scene ${tag}: missing TTS model ${voice.model}`);
+        ffmpegArgs.push("-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100");
       }
-    }
 
-    if (!existsSync(imgPath)) {
-      console.warn(`[SKIP] Scene ${tag}: no image at ${imgPath}.`);
-      continue;
-    }
-
-    // Match clip duration to actual narration length + gentle pad pause
-    const narrationDur = await getMediaDurationSec(wavPath);
-    const duration = narrationDur
-      ? Math.max(scene.duration_sec, narrationDur + cfg.video.narrationPadSec)
-      : scene.duration_sec;
-    const frames = Math.max(1, Math.round(duration * storyboard.fps));
-    const vf = buildVideoFilter(
-      scene.motion,
-      width,
-      height,
-      storyboard.fps,
-      frames,
-      cfg.video.zoomPreScale,
-      saturation,
-      contrast,
-      brightness,
-    );
-
-    // Stage 5a: Ken Burns VFX + natural color grade + padded narration
-    console.log(`\n[VFX] Building clip ${tag} (${duration.toFixed(2)}s, ${scene.motion}, sat=${saturation})...`);
-    const ffmpegArgs = ["-y", "-loop", "1", "-i", imgPath];
-    if (existsSync(wavPath)) {
-      ffmpegArgs.push("-i", wavPath);
-    } else {
-      ffmpegArgs.push("-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100");
-    }
-
-    ffmpegArgs.push(
-      "-vf",
-      vf,
-      "-af",
-      `apad=pad_dur=${cfg.video.narrationPadSec.toFixed(3)}`,
-      "-t",
-      duration.toFixed(3),
-      "-r",
-      String(storyboard.fps),
-      "-fps_mode",
-      "cfr",
-      "-c:v",
-      "libx264",
-      "-preset",
-      cfg.video.preset,
-      "-crf",
-      String(cfg.video.crf),
-      "-pix_fmt",
-      "yuv420p",
-      "-c:a",
-      "aac",
-      "-ar",
-      "44100",
-      "-ac",
-      "2",
-      clipPath,
-    );
-
-    const ff = await runCmd(["ffmpeg", ...ffmpegArgs]);
-    if (!ff.ok) throw new Error(`ffmpeg failed on scene ${tag}: ${ff.stderr}`);
-    clipPaths.push(clipPath);
-  }
-
-  if (candidatesOnly) {
-    console.log(`\nCandidate images ready in ${cfg.paths.candidatesDir}. Set "candidate": N in storyboard.json, then run "bun run render".`);
-    return;
-  }
-
-  if (clipPaths.length === 0) {
-    console.log("\nNo scene clips were built. Add scene PNGs to work/scenes/ or configure sd-cli.");
-    return;
-  }
-
-  // Stage 5b: Concat clips + optional themed ducked BGM + YouTube loudnorm
-  const listPath = join(cfg.paths.scenesDir, "concat.txt");
-  await Bun.write(listPath, clipPaths.map((p) => `file '${basename(p)}'`).join("\n") + "\n");
-
-  const rawConcatPath = join(cfg.paths.scenesDir, "concat_raw.mp4");
-  const concatRes = await runCmd([
-    "ffmpeg",
-    "-y",
-    "-f",
-    "concat",
-    "-safe",
-    "0",
-    "-i",
-    listPath,
-    "-c",
-    "copy",
-    rawConcatPath,
-  ]);
-  if (!concatRes.ok) throw new Error(`ffmpeg concat failed: ${concatRes.stderr}`);
-
-  const totalDur = (await getMediaDurationSec(rawConcatPath)) ?? 0;
-  const finalPath = join(cfg.paths.outDir, `${slugify(storyboard.title)}.mp4`);
-  const hasBgm = Boolean(bgmPath && existsSync(bgmPath));
-
-  if (bgmPath && !hasBgm) {
-    console.warn(`[WARN] BGM file not found (${bgmPath}); rendering without music.`);
-  }
-
-  console.log(
-    `\n[MUX] Assembling ${finalPath}${hasBgm ? ` with BGM (${basename(bgmPath!)}, vol=${bgmVolume})` : ""}${cfg.video.loudnorm ? " + loudnorm" : ""}...`,
-  );
-
-  const fadeOutStart = Math.max(0, totalDur - cfg.video.bgmFadeSec).toFixed(2);
-  const fadeChain =
-    totalDur > cfg.video.bgmFadeSec * 2
-      ? `,afade=t=in:st=0:d=${cfg.video.bgmFadeSec},afade=t=out:st=${fadeOutStart}:d=${cfg.video.bgmFadeSec}`
-      : "";
-  const normChain = cfg.video.loudnorm ? ",loudnorm=I=-16:TP=-1.5:LRA=11" : "";
-
-  const muxArgs = hasBgm
-    ? [
-        "-y",
-        "-i",
-        rawConcatPath,
-        "-stream_loop",
-        "-1",
-        "-i",
-        bgmPath!,
-        "-filter_complex",
-        `[0:a]asplit=2[sc][vox];[1:a]atrim=0:${totalDur.toFixed(3)},asetpts=PTS-STARTPTS,volume=${bgmVolume}${fadeChain}[bgm];[bgm][sc]sidechaincompress=threshold=0.04:ratio=6:attack=40:release=320[ducked];[vox][ducked]amix=inputs=2:duration=first:dropout_transition=2${normChain}[aout]`,
-        "-map",
-        "0:v",
-        "-map",
-        "[aout]",
+      ffmpegArgs.push(
+        "-vf",
+        vf,
+        "-af",
+        `apad=pad_dur=${cfg.video.narrationPadSec.toFixed(3)}`,
+        "-t",
+        duration.toFixed(3),
+        "-r",
+        String(storyboard.fps),
+        "-fps_mode",
+        "cfr",
         "-c:v",
-        "copy",
+        "libx264",
+        "-preset",
+        cfg.video.preset,
+        "-crf",
+        String(cfg.video.crf),
+        "-pix_fmt",
+        "yuv420p",
         "-c:a",
         "aac",
         "-ar",
         "44100",
         "-ac",
         "2",
-        finalPath,
-      ]
-    : cfg.video.loudnorm
+        clipPath,
+      );
+
+      const ff = await runCmd(["ffmpeg", ...ffmpegArgs]);
+      if (!ff.ok) throw new Error(`ffmpeg failed on scene ${tag}: ${ff.stderr}`);
+      clipPaths.push(clipPath);
+      state.completedScenes.push(scene.id);
+      state.progressPct = Math.round(((idx + 1) / storyboard.scenes.length) * 90);
+      writeState(paths.statePath, state);
+    }
+
+    if (candidatesOnly) {
+      state.status = "done";
+      state.stage = "done";
+      state.currentScene = null;
+      state.progressPct = 100;
+      state.message = `Generated candidates in ${paths.candidatesDir}`;
+      writeState(paths.statePath, state);
+      console.log(`\nCandidate images ready in ${paths.candidatesDir}. Set "candidate": N in storyboard.json, then run "bun run render".`);
+      return;
+    }
+
+    if (clipPaths.length === 0) {
+      state.status = "done";
+      state.stage = "done";
+      state.currentScene = null;
+      state.message = "No scene clips were built.";
+      writeState(paths.statePath, state);
+      console.log("\nNo scene clips were built. Add scene PNGs or configure sd-cli.");
+      return;
+    }
+
+    // Stage 5b: Concat clips + optional themed ducked BGM + YouTube loudnorm
+    state.stage = "mux";
+    state.currentScene = null;
+    state.progressPct = 94;
+    state.message = "Assembling final video and mixing audio...";
+    writeState(paths.statePath, state);
+
+    const listPath = join(paths.scenesDir, "concat.txt");
+    await Bun.write(listPath, clipPaths.map((p) => `file '${basename(p)}'`).join("\n") + "\n");
+
+    const rawConcatPath = join(paths.scenesDir, "concat_raw.mp4");
+    const concatRes = await runCmd([
+      "ffmpeg",
+      "-y",
+      "-f",
+      "concat",
+      "-safe",
+      "0",
+      "-i",
+      listPath,
+      "-c",
+      "copy",
+      rawConcatPath,
+    ]);
+    if (!concatRes.ok) throw new Error(`ffmpeg concat failed: ${concatRes.stderr}`);
+
+    const totalDur = (await getMediaDurationSec(rawConcatPath)) ?? 0;
+    const finalName = `${slugify(storyboard.title)}.mp4`;
+    const finalPath = join(paths.outDir, finalName);
+    const hasBgm = Boolean(bgmPath && existsSync(bgmPath));
+
+    if (bgmPath && !hasBgm) {
+      console.warn(`[WARN] BGM file not found (${bgmPath}); rendering without music.`);
+    }
+
+    console.log(
+      `\n[MUX] Assembling ${finalPath}${hasBgm ? ` with BGM (${basename(bgmPath!)}, vol=${bgmVolume})` : ""}${cfg.video.loudnorm ? " + loudnorm" : ""}...`,
+    );
+
+    const fadeOutStart = Math.max(0, totalDur - cfg.video.bgmFadeSec).toFixed(2);
+    const fadeChain =
+      totalDur > cfg.video.bgmFadeSec * 2
+        ? `,afade=t=in:st=0:d=${cfg.video.bgmFadeSec},afade=t=out:st=${fadeOutStart}:d=${cfg.video.bgmFadeSec}`
+        : "";
+    const normChain = cfg.video.loudnorm ? ",loudnorm=I=-16:TP=-1.5:LRA=11" : "";
+
+    const muxArgs = hasBgm
       ? [
           "-y",
           "-i",
           rawConcatPath,
-          "-af",
-          "loudnorm=I=-16:TP=-1.5:LRA=11",
+          "-stream_loop",
+          "-1",
+          "-i",
+          bgmPath!,
+          "-filter_complex",
+          `[0:a]asplit=2[sc][vox];[1:a]atrim=0:${totalDur.toFixed(3)},asetpts=PTS-STARTPTS,volume=${bgmVolume}${fadeChain}[bgm];[bgm][sc]sidechaincompress=threshold=0.04:ratio=6:attack=40:release=320[ducked];[vox][ducked]amix=inputs=2:duration=first:dropout_transition=2${normChain}[aout]`,
+          "-map",
+          "0:v",
+          "-map",
+          "[aout]",
           "-c:v",
           "copy",
           "-c:a",
@@ -675,12 +868,44 @@ async function main(): Promise<void> {
           "2",
           finalPath,
         ]
-      : ["-y", "-i", rawConcatPath, "-c", "copy", finalPath];
+      : cfg.video.loudnorm
+        ? [
+            "-y",
+            "-i",
+            rawConcatPath,
+            "-af",
+            "loudnorm=I=-16:TP=-1.5:LRA=11",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+            finalPath,
+          ]
+        : ["-y", "-i", rawConcatPath, "-c", "copy", finalPath];
 
-  const mux = await runCmd(["ffmpeg", ...muxArgs]);
-  if (!mux.ok) throw new Error(`ffmpeg mux failed: ${mux.stderr}`);
+    const mux = await runCmd(["ffmpeg", ...muxArgs]);
+    if (!mux.ok) throw new Error(`ffmpeg mux failed: ${mux.stderr}`);
 
-  console.log(`Done -> ${finalPath}`);
+    state.status = "done";
+    state.stage = "done";
+    state.progressPct = 100;
+    state.outputFile = finalName;
+    state.message = `Done -> ${finalPath}`;
+    writeState(paths.statePath, state);
+    console.log(`Done -> ${finalPath}`);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    state.status = "error";
+    state.stage = "error";
+    state.error = msg;
+    state.message = msg;
+    writeState(paths.statePath, state);
+    throw err;
+  }
 }
 
 main().catch((err) => {

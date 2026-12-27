@@ -1,0 +1,624 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>pocket-montage</title>
+  <style>
+    :root {
+      --bg: #09090b;
+      --card: #111114;
+      --muted: #18181b;
+      --muted-fg: #a1a1aa;
+      --fg: #fafafa;
+      --border: #27272a;
+      --border-hi: #3f3f46;
+      --primary: #fafafa;
+      --primary-fg: #09090b;
+      --ok: #22c55e;
+      --ok-bg: rgba(34, 197, 94, 0.12);
+      --warn: #f59e0b;
+      --warn-bg: rgba(245, 158, 11, 0.12);
+      --err: #ef4444;
+      --err-bg: rgba(239, 68, 68, 0.12);
+      --info: #3b82f6;
+      --info-bg: rgba(59, 130, 246, 0.12);
+      --radius: 10px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 14px; line-height: 1.45; }
+    a { color: inherit; text-decoration: none; }
+    button, input, select { font: inherit; color: inherit; }
+    .wrap { max-width: 1280px; margin: 0 auto; padding: 16px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 14px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .logo { width: 30px; height: 30px; border-radius: 8px; background: var(--fg); color: var(--bg); display: grid; place-items: center; font-weight: 800; font-size: 14px; letter-spacing: -0.05em; }
+    .brand h1 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.02em; }
+    .brand span { color: var(--muted-fg); font-size: 12px; }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--muted); color: var(--fg); cursor: pointer; font-size: 13px; font-weight: 500; transition: background .12s, border-color .12s; white-space: nowrap; }
+    .btn:hover:not(:disabled) { border-color: var(--border-hi); background: #202024; }
+    .btn:disabled { opacity: .45; cursor: not-allowed; }
+    .btn-primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+    .btn-primary:hover:not(:disabled) { background: #e4e4e7; }
+    .btn-danger { border-color: rgba(239,68,68,.35); background: var(--err-bg); color: #fca5a5; }
+    .btn-sm { padding: 5px 9px; font-size: 12px; border-radius: 6px; }
+    .badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--border); background: var(--muted); color: var(--muted-fg); text-transform: uppercase; letter-spacing: .03em; }
+    .badge.done { color: #86efac; border-color: rgba(34,197,94,.3); background: var(--ok-bg); }
+    .badge.running { color: #93c5fd; border-color: rgba(59,130,246,.35); background: var(--info-bg); }
+    .badge.error { color: #fca5a5; border-color: rgba(239,68,68,.35); background: var(--err-bg); }
+    .badge.draft, .badge.idle { color: var(--muted-fg); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted-fg); display: inline-block; }
+    .dot.live { background: var(--info); box-shadow: 0 0 0 3px rgba(59,130,246,.2); }
+    .dot.ok { background: var(--ok); }
+    .metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 14px 0; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; }
+    .metric-label { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted-fg); display: flex; justify-content: space-between; align-items: center; }
+    .metric-val { font-family: var(--mono); font-size: 18px; font-weight: 600; margin: 4px 0 6px; font-variant-numeric: tabular-nums; }
+    .metric-sub { font-size: 11px; color: var(--muted-fg); font-family: var(--mono); margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .bar { height: 6px; background: #27272a; border-radius: 999px; overflow: hidden; }
+    .bar > i { display: block; height: 100%; background: var(--fg); transition: width .25s ease; }
+    .bar.blue > i { background: var(--info); }
+    .bar.green > i { background: var(--ok); }
+    .bar.warn > i { background: var(--warn); }
+    .banner { margin-bottom: 14px; border-color: rgba(59,130,246,.35); background: linear-gradient(180deg, rgba(59,130,246,.08), var(--card)); }
+    .grid { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 14px; align-items: start; }
+    .input, select { width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-size: 13px; outline: none; }
+    .input:focus, select:focus { border-color: var(--border-hi); }
+    .ep-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; max-height: 70vh; overflow-y: auto; padding-right: 2px; }
+    .ep-item { border: 1px solid var(--border); border-radius: 8px; padding: 10px 11px; background: var(--bg); cursor: pointer; transition: border-color .12s, background .12s; }
+    .ep-item:hover { border-color: var(--border-hi); }
+    .ep-item.active { border-color: var(--fg); background: var(--muted); }
+    .ep-title { font-weight: 600; font-size: 13.5px; margin-bottom: 4px; display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+    .ep-meta { font-size: 11px; color: var(--muted-fg); font-family: var(--mono); display: flex; gap: 8px; flex-wrap: wrap; }
+    .tabs { display: inline-flex; background: var(--muted); border: 1px solid var(--border); border-radius: 8px; padding: 3px; gap: 2px; }
+    .tab { border: 0; background: transparent; color: var(--muted-fg); padding: 5px 10px; border-radius: 6px; font-size: 12px; font-weight: 500; cursor: pointer; }
+    .tab.active { background: var(--card); color: var(--fg); }
+    .section { margin-top: 14px; }
+    .controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; align-items: end; background: var(--muted); padding: 10px; border-radius: 8px; border: 1px solid var(--border); }
+    .field label { display: block; font-size: 11px; color: var(--muted-fg); margin-bottom: 4px; }
+    .chk { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted-fg); padding: 7px 0; cursor: pointer; }
+    .video-box { margin-top: 12px; background: #000; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; display: flex; justify-content: center; }
+    .video-box video { max-height: 460px; max-width: 100%; display: block; }
+    .file-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+    .file-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; font-size: 12px; }
+    .mono { font-family: var(--mono); }
+    .muted { color: var(--muted-fg); }
+    .scene-card { border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--bg); margin-bottom: 10px; }
+    .scene-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+    .scene-body { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 12px; align-items: start; }
+    .thumb { width: 120px; aspect-ratio: 1 / 1; border-radius: 6px; border: 1px solid var(--border); object-fit: cover; background: var(--muted); display: block; }
+    .cands { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; margin-top: 10px; }
+    .cand { border: 1px solid var(--border); border-radius: 6px; padding: 4px; background: var(--card); text-align: center; }
+    .cand.picked { border-color: var(--ok); }
+    .cand img { width: 100%; aspect-ratio: 1/1; object-fit: cover; border-radius: 4px; display: block; margin-bottom: 4px; }
+    pre.log { background: #050507; border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-family: var(--mono); font-size: 11.5px; color: #d4d4d8; max-height: 280px; overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 8px 0 0; }
+    audio { width: 100%; height: 32px; margin-top: 8px; }
+    .empty { padding: 36px 16px; text-align: center; color: var(--muted-fg); border: 1px dashed var(--border); border-radius: 8px; }
+    dialog { background: var(--card); color: var(--fg); border: 1px solid var(--border); border-radius: 12px; padding: 18px; width: min(440px, 92vw); }
+    dialog::backdrop { background: rgba(0,0,0,.68); }
+    .toast { position: fixed; bottom: 16px; right: 16px; background: var(--card); border: 1px solid var(--border-hi); border-radius: 8px; padding: 9px 13px; font-size: 12.5px; box-shadow: 0 8px 24px rgba(0,0,0,.5); display: none; z-index: 50; }
+    .toast.show { display: block; }
+    @media (max-width: 900px) {
+      .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid { grid-template-columns: 1fr; }
+      .scene-body { grid-template-columns: 1fr; }
+      .thumb { width: 100%; max-width: 220px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <div class="logo">PM</div>
+        <div>
+          <h1>pocket-montage</h1>
+          <span>ARM64 Sequential Video Studio</span>
+        </div>
+      </div>
+      <div class="row">
+        <span class="badge idle" id="connBadge"><i class="dot" id="connDot"></i><span id="connText">Connecting</span></span>
+        <button class="btn btn-sm" id="btnRefresh">Refresh</button>
+        <button class="btn btn-primary btn-sm" id="btnNew">+ New Episode</button>
+      </div>
+    </header>
+
+    <section class="metrics">
+      <div class="card">
+        <div class="metric-label"><span>Memory</span><span id="memPct" class="mono">—</span></div>
+        <div class="metric-val" id="memVal">—</div>
+        <div class="bar" id="memBar"><i style="width:0%"></i></div>
+        <div class="metric-sub" id="memSub">avail — · swap —</div>
+      </div>
+      <div class="card">
+        <div class="metric-label"><span>CPU</span><span id="cpuCores" class="mono">—</span></div>
+        <div class="metric-val" id="cpuVal">—</div>
+        <div class="bar" id="cpuBar"><i style="width:0%"></i></div>
+        <div class="metric-sub" id="cpuSub">load —</div>
+      </div>
+      <div class="card">
+        <div class="metric-label"><span>Disk</span><span id="diskPct" class="mono">—</span></div>
+        <div class="metric-val" id="diskVal">—</div>
+        <div class="bar" id="diskBar"><i style="width:0%"></i></div>
+        <div class="metric-sub" id="diskSub">free —</div>
+      </div>
+      <div class="card">
+        <div class="metric-label"><span>Active Job</span><span id="jobStage" class="mono">IDLE</span></div>
+        <div class="metric-val" id="jobVal" style="font-size:15px">None running</div>
+        <div class="bar blue" id="jobBar"><i style="width:0%"></i></div>
+        <div class="metric-sub" id="jobSub">pid — · rss —</div>
+      </div>
+    </section>
+
+    <section class="card banner" id="activeBanner" style="display:none">
+      <div class="row" style="justify-content:space-between">
+        <div class="row">
+          <span class="badge running"><i class="dot live"></i>RUNNING</span>
+          <strong id="bannerSlug" class="mono"></strong>
+          <span id="bannerMsg" class="muted"></span>
+        </div>
+        <div class="row">
+          <span id="bannerPct" class="mono">0%</span>
+          <button class="btn btn-danger btn-sm" id="btnStop">Stop</button>
+        </div>
+      </div>
+      <div class="bar blue" style="margin-top:8px"><i id="bannerBar" style="width:0%"></i></div>
+    </section>
+
+    <div class="grid">
+      <aside class="card">
+        <div class="row" style="justify-content:space-between;margin-bottom:8px">
+          <strong style="font-size:13px">Episodes</strong>
+          <span class="muted mono" id="epCount" style="font-size:11px">0 projects</span>
+        </div>
+        <input class="input" id="searchInput" placeholder="Filter episodes..." />
+        <div class="ep-list" id="epList"></div>
+      </aside>
+
+      <main class="card" id="detailPane">
+        <div class="empty">Select an episode from the left to inspect scenes, preview media, download outputs, or start a render.</div>
+      </main>
+    </div>
+  </div>
+
+  <dialog id="newModal">
+    <form method="dialog" id="newForm">
+      <h3 style="margin:0 0 12px;font-size:15px">New Episode</h3>
+      <div class="field" style="margin-bottom:9px">
+        <label>Slug (folder name)</label>
+        <input class="input mono" name="slug" placeholder="002-brave-little-lantern" required pattern="[a-z0-9][a-z0-9-_]*" />
+      </div>
+      <div class="field" style="margin-bottom:9px">
+        <label>Title</label>
+        <input class="input" name="title" placeholder="The Brave Little Lantern" required />
+      </div>
+      <div class="row" style="margin-bottom:10px">
+        <div class="field" style="flex:1">
+          <label>Format</label>
+          <select name="resolution">
+            <option value="1080x1920">1080x1920 (Shorts 9:16)</option>
+            <option value="1920x1080">1920x1080 (Full HD 16:9)</option>
+          </select>
+        </div>
+        <div class="field" style="flex:1">
+          <label>Theme</label>
+          <select name="theme" id="modalTheme">
+            <option value="forest">forest</option>
+          </select>
+        </div>
+      </div>
+      <div class="row" style="justify-content:flex-end;margin-top:12px">
+        <button class="btn btn-sm" type="button" id="btnCancelModal">Cancel</button>
+        <button class="btn btn-primary btn-sm" type="submit">Create</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let episodes = [];
+let themes = ["forest", "christmas", "halloween", "bedtime"];
+let selectedSlug = null;
+let selectedDetail = null;
+let activeTab = "overview";
+let currentJob = null;
+let lastLogs = [];
+
+function toast(msg) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(window._t);
+  window._t = setTimeout(() => el.classList.remove("show"), 2600);
+}
+
+function fmtBytes(b) {
+  if (!b && b !== 0) return "—";
+  if (b < 1024) return b + " B";
+  if (b < 1048576) return (b / 1024).toFixed(1) + " KB";
+  if (b < 1073741824) return (b / 1048576).toFixed(1) + " MB";
+  return (b / 1073741824).toFixed(2) + " GB";
+}
+
+function fmtDur(sec) {
+  if (!sec && sec !== 0) return "0s";
+  sec = Math.max(0, Math.floor(sec));
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return m ? `${m}m ${s}s` : `${s}s`;
+}
+
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function barClass(pct) {
+  return pct >= 85 ? "bar warn" : "bar green";
+}
+
+function updateMetrics(m, job) {
+  currentJob = job || null;
+  if (m) {
+    const memPct = m.memTotalMB ? Math.round((m.memUsedMB / m.memTotalMB) * 100) : 0;
+    $("memPct").textContent = memPct + "%";
+    $("memVal").textContent = `${(m.memUsedMB / 1024).toFixed(1)} / ${(m.memTotalMB / 1024).toFixed(1)} GiB`;
+    $("memBar").className = barClass(memPct);
+    $("memBar").firstElementChild.style.width = memPct + "%";
+    $("memSub").textContent = `avail ${m.memAvailMB} MiB · swap ${m.swapUsedMB}/${m.swapTotalMB} MiB`;
+
+    $("cpuCores").textContent = `${m.cpuCores} cores`;
+    $("cpuVal").textContent = `${m.cpuPct}%`;
+    $("cpuBar").className = barClass(m.cpuPct);
+    $("cpuBar").firstElementChild.style.width = Math.min(100, m.cpuPct) + "%";
+    $("cpuSub").textContent = `load ${m.loadAvg}`;
+
+    const dPct = m.diskTotalGB ? Math.round((m.diskUsedGB / m.diskTotalGB) * 100) : 0;
+    $("diskPct").textContent = dPct + "%";
+    $("diskVal").textContent = `${m.diskUsedGB} / ${m.diskTotalGB} GB`;
+    $("diskBar").className = barClass(dPct);
+    $("diskBar").firstElementChild.style.width = dPct + "%";
+    $("diskSub").textContent = `free ${m.diskFreeGB} GB`;
+  }
+
+  const running = job && job.status === "running";
+  $("activeBanner").style.display = running ? "block" : "none";
+  if (running) {
+    $("jobStage").textContent = (job.stage || "run").toUpperCase();
+    $("jobVal").textContent = job.slug;
+    $("jobBar").firstElementChild.style.width = (job.progressPct || 0) + "%";
+    const child = job.child ? `${job.child.comm} pid=${job.child.pid} rss=${job.child.rssMB}MB` : `pid=${job.pid} ${fmtDur((Date.now() - job.startedAtMs)/1000)}`;
+    $("jobSub").textContent = child;
+    $("bannerSlug").textContent = job.slug;
+    $("bannerMsg").textContent = job.message || "";
+    $("bannerPct").textContent = (job.progressPct || 0) + "%";
+    $("bannerBar").style.width = (job.progressPct || 0) + "%";
+  } else {
+    $("jobStage").textContent = "IDLE";
+    $("jobVal").textContent = "None running";
+    $("jobBar").firstElementChild.style.width = "0%";
+    $("jobSub").textContent = "ready for next job";
+  }
+
+  const logBox = $("liveLog");
+  if (logBox && lastLogs.length) {
+    logBox.textContent = lastLogs.slice(-120).join("\n");
+    logBox.scrollTop = logBox.scrollHeight;
+  }
+}
+
+function renderList() {
+  const q = $("searchInput").value.trim().toLowerCase();
+  const filtered = episodes.filter((e) => !q || e.slug.toLowerCase().includes(q) || (e.title || "").toLowerCase().includes(q));
+  $("epCount").textContent = `${filtered.length} project${filtered.length === 1 ? "" : "s"}`;
+  if (!filtered.length) {
+    $("epList").innerHTML = `<div class="empty" style="padding:18px">No matching episodes.</div>`;
+    return;
+  }
+  $("epList").innerHTML = filtered.map((e) => {
+    const status = (currentJob && currentJob.status === "running" && currentJob.slug === e.slug) ? "running" : e.status;
+    const pct = (status === "running" && currentJob) ? currentJob.progressPct : e.progressPct;
+    return `
+      <div class="ep-item ${e.slug === selectedSlug ? "active" : ""}" data-slug="${esc(e.slug)}">
+        <div class="ep-title">
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(e.title || e.slug)}</span>
+          <span class="badge ${esc(status)}">${esc(status)}</span>
+        </div>
+        <div class="ep-meta">
+          <span>${esc(e.resolution === "1920x1080" ? "16:9" : e.resolution === "1080x1920" ? "9:16" : e.resolution)}</span>
+          <span>${esc(e.theme || "default")}</span>
+          <span>${e.sceneCount} scenes</span>
+          <span>${fmtBytes(e.totalBytes)}</span>
+        </div>
+        <div class="bar ${status === "running" ? "blue" : status === "done" ? "green" : ""}" style="margin-top:6px;height:4px">
+          <i style="width:${pct}%"></i>
+        </div>
+      </div>
+    `;
+  }).join("");
+  document.querySelectorAll(".ep-item").forEach((el) => {
+    el.addEventListener("click", () => selectEpisode(el.dataset.slug));
+  });
+}
+
+function renderDetail() {
+  const pane = $("detailPane");
+  if (!selectedDetail) {
+    pane.innerHTML = `<div class="empty">Select an episode from the left to inspect scenes, preview media, download outputs, or start a render.</div>`;
+    return;
+  }
+  const d = selectedDetail;
+  const isThisRunning = currentJob && currentJob.status === "running" && currentJob.slug === d.slug;
+  const anyRunning = currentJob && currentJob.status === "running";
+  const status = isThisRunning ? "running" : d.status;
+  const primaryVideo = d.outputs.find((f) => f.name.endsWith(".mp4"));
+  const themeOpts = themes.map((t) => `<option value="${esc(t)}" ${d.storyboard?.theme === t ? "selected" : ""}>${esc(t)}</option>`).join("");
+
+  let body = "";
+  if (activeTab === "overview") {
+    body = `
+      <div class="section controls">
+        <div class="field">
+          <label>Candidates / scene</label>
+          <select id="runCand">
+            <option value="1">1 (fast)</option>
+            <option value="2">2 options</option>
+            <option value="3">3 options</option>
+            <option value="4">4 options</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Theme</label>
+          <select id="runTheme"><option value="">(storyboard)</option>${themeOpts}</select>
+        </div>
+        <label class="chk"><input type="checkbox" id="runCandOnly" /> Candidates only</label>
+        <label class="chk"><input type="checkbox" id="runRegen" /> Regen images</label>
+        <div class="row" style="justify-content:flex-end">
+          <button class="btn btn-primary btn-sm" id="btnStart" ${anyRunning ? "disabled" : ""}>${status === "done" ? "Re-run / Resume" : "Start Render"}</button>
+        </div>
+      </div>
+
+      ${primaryVideo ? `
+        <div class="video-box">
+          <video controls preload="metadata" src="/api/episodes/${esc(d.slug)}/file/out/${esc(primaryVideo.name)}?v=${primaryVideo.mtimeMs}"></video>
+        </div>
+      ` : `<div class="empty section">No rendered video yet. Click <strong>Start Render</strong> to generate.</div>`}
+
+      ${d.cast && d.cast.length ? `
+        <div class="section">
+          <div class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;margin-bottom:6px">Cast (${d.cast.length})</div>
+          <div class="row">${d.cast.map((c) => `<span class="badge">${esc(c.name)}${c.voice?.speaker ? ` · ${esc(c.voice.speaker)}` : ""}</span>`).join("")}</div>
+        </div>
+      ` : ""}
+
+      <div class="section">
+        <div class="row" style="justify-content:space-between;margin-bottom:6px">
+          <span class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em">Files & Downloads</span>
+          ${primaryVideo ? `<button class="btn btn-sm" id="btnExport">Export to Android Movies</button>` : ""}
+        </div>
+        <div class="file-list">
+          ${d.outputs.map((f) => `
+            <div class="file-row">
+              <span class="mono">${esc(f.name)}</span>
+              <div class="row">
+                <span class="muted mono">${fmtBytes(f.size)}</span>
+                <a class="btn btn-sm" href="/api/episodes/${esc(d.slug)}/file/out/${esc(f.name)}?download=1">Download</a>
+              </div>
+            </div>
+          `).join("")}
+          <div class="file-row">
+            <span class="mono">storyboard.json</span>
+            <a class="btn btn-sm" href="/api/episodes/${esc(d.slug)}/file/storyboard.json?download=1">Download</a>
+          </div>
+        </div>
+      </div>
+    `;
+  } else if (activeTab === "scenes") {
+    const scenes = d.storyboard?.scenes || [];
+    body = `<div class="section">${scenes.map((s) => {
+      const tag = String(s.id).padStart(2, "0");
+      const img = d.sceneImages.find((f) => f === `scene_${tag}.png`);
+      const wav = d.audioFiles.find((f) => f === `scene_${tag}.wav`);
+      const cands = d.candidates.filter((f) => f.startsWith(`scene_${tag}_c`));
+      return `
+        <div class="scene-card">
+          <div class="scene-head">
+            <div class="row">
+              <strong class="mono">#${tag}</strong>
+              ${s.speaker ? `<span class="badge">${esc(s.speaker)}</span>` : ""}
+              <span class="badge">${esc(s.motion)}</span>
+              <span class="muted mono" style="font-size:11px">${s.duration_sec}s</span>
+            </div>
+            ${s.candidate ? `<span class="badge done">picked #${s.candidate}</span>` : ""}
+          </div>
+          <div class="scene-body">
+            ${img ? `<img class="thumb" src="/api/episodes/${esc(d.slug)}/file/scenes/${esc(img)}?v=${Date.now()}" alt="scene ${tag}" />` : `<div class="thumb" style="display:grid;place-items:center;font-size:11px;color:var(--muted-fg)">No image</div>`}
+            <div>
+              <div style="margin-bottom:4px">${esc(s.narration)}</div>
+              <div class="muted" style="font-size:11.5px">${esc(s.visual_prompt)}</div>
+              ${wav ? `<audio controls preload="none" src="/api/episodes/${esc(d.slug)}/file/audio/${esc(wav)}"></audio>` : ""}
+              ${cands.length ? `
+                <div class="cands">
+                  ${cands.map((cf) => {
+                    const num = Number((cf.match(/_c(\d+)\.png$/) || [])[1] || 0);
+                    return `
+                      <div class="cand ${s.candidate === num ? "picked" : ""}">
+                        <img src="/api/episodes/${esc(d.slug)}/file/scenes/candidates/${esc(cf)}" alt="${esc(cf)}" />
+                        <button class="btn btn-sm" style="width:100%" data-scene="${s.id}" data-cand="${num}">${s.candidate === num ? "Selected" : "Use #" + num}</button>
+                      </div>
+                    `;
+                  }).join("")}
+                </div>
+              ` : ""}
+            </div>
+          </div>
+        </div>
+      `;
+    }).join("") || `<div class="empty">No scenes in storyboard.json yet.</div>`}</div>`;
+  } else {
+    body = `
+      <div class="section">
+        <div class="row" style="justify-content:space-between">
+          <span class="muted" style="font-size:12px">Live / recent render output</span>
+          <button class="btn btn-sm" id="btnClearLog">Clear view</button>
+        </div>
+        <pre class="log" id="liveLog">${esc(lastLogs.join("\n") || "(no logs yet)")}</pre>
+      </div>
+    `;
+  }
+
+  pane.innerHTML = `
+    <div class="row" style="justify-content:space-between;align-items:flex-start">
+      <div>
+        <div class="row" style="margin-bottom:4px">
+          <h2 style="margin:0;font-size:18px;letter-spacing:-0.02em">${esc(d.storyboard?.title || d.slug)}</h2>
+          <span class="badge ${esc(status)}">${esc(status)}</span>
+        </div>
+        <div class="ep-meta">
+          <span>${esc(d.slug)}</span>
+          <span>${esc(d.storyboard?.resolution || "—")}</span>
+          <span>${d.storyboard?.fps || 30} fps</span>
+          <span>theme: ${esc(d.storyboard?.theme || "default")}</span>
+          <span>${fmtBytes(d.totalBytes)}</span>
+        </div>
+      </div>
+      <div class="tabs">
+        <button class="tab ${activeTab === "overview" ? "active" : ""}" data-tab="overview">Overview</button>
+        <button class="tab ${activeTab === "scenes" ? "active" : ""}" data-tab="scenes">Scenes</button>
+        <button class="tab ${activeTab === "logs" ? "active" : ""}" data-tab="logs">Logs</button>
+      </div>
+    </div>
+    ${body}
+  `;
+
+  pane.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => { activeTab = b.dataset.tab; renderDetail(); }));
+  const startBtn = $("btnStart");
+  if (startBtn) startBtn.addEventListener("click", startRender);
+  const expBtn = $("btnExport");
+  if (expBtn) expBtn.addEventListener("click", exportEpisode);
+  const clearBtn = $("btnClearLog");
+  if (clearBtn) clearBtn.addEventListener("click", () => { lastLogs = []; $("liveLog").textContent = "(cleared)"; });
+  pane.querySelectorAll("[data-cand]").forEach((b) => b.addEventListener("click", () => pickCandidate(Number(b.dataset.scene), Number(b.dataset.cand))));
+}
+
+async function fetchEpisodes() {
+  const res = await fetch("/api/episodes");
+  const data = await res.json();
+  episodes = data.episodes || [];
+  if (Array.isArray(data.themes) && data.themes.length) {
+    themes = data.themes;
+    $("modalTheme").innerHTML = themes.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join("");
+  }
+  if (!selectedSlug && episodes.length) selectedSlug = episodes[0].slug;
+  renderList();
+  if (selectedSlug) await selectEpisode(selectedSlug, true);
+}
+
+async function selectEpisode(slug, quiet = false) {
+  selectedSlug = slug;
+  renderList();
+  const res = await fetch(`/api/episodes/${encodeURIComponent(slug)}`);
+  if (!res.ok) return;
+  selectedDetail = await res.json();
+  if (!quiet && selectedDetail.logs?.length) lastLogs = selectedDetail.logs;
+  renderDetail();
+}
+
+async function startRender() {
+  if (!selectedSlug) return;
+  const payload = {
+    candidates: Number($("runCand").value || 1),
+    candidatesOnly: $("runCandOnly").checked,
+    regenImages: $("runRegen").checked,
+    theme: $("runTheme").value || undefined,
+  };
+  const res = await fetch(`/api/episodes/${encodeURIComponent(selectedSlug)}/render`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) { toast(data.error || "Failed to start"); return; }
+  lastLogs = [`[UI] Started ${selectedSlug}...`];
+  activeTab = "logs";
+  toast("Render started");
+  renderDetail();
+}
+
+async function stopRender() {
+  const res = await fetch("/api/jobs/stop", { method: "POST" });
+  const data = await res.json();
+  toast(data.ok ? "Stopping render..." : (data.error || "No active job"));
+}
+
+async function exportEpisode() {
+  const res = await fetch(`/api/episodes/${encodeURIComponent(selectedSlug)}/export`, { method: "POST" });
+  const data = await res.json();
+  toast(res.ok ? `Exported to Android Movies` : (data.error || "Export failed"));
+}
+
+async function pickCandidate(sceneId, candidate) {
+  const res = await fetch(`/api/episodes/${encodeURIComponent(selectedSlug)}/pick`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sceneId, candidate }),
+  });
+  const data = await res.json();
+  if (!res.ok) { toast(data.error || "Pick failed"); return; }
+  toast(`Scene ${sceneId} -> candidate #${candidate}`);
+  await selectEpisode(selectedSlug, true);
+}
+
+function connectStream() {
+  const es = new EventSource("/api/stream");
+  es.onopen = () => {
+    $("connDot").className = "dot ok";
+    $("connText").textContent = "Live";
+  };
+  es.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.logs && Array.isArray(msg.logs)) lastLogs = msg.logs;
+    const prevRunning = currentJob?.status === "running";
+    updateMetrics(msg.metrics, msg.job);
+    if (prevRunning && msg.job?.status !== "running") {
+      fetchEpisodes();
+    } else {
+      renderList();
+    }
+  };
+  es.onerror = () => {
+    $("connDot").className = "dot";
+    $("connText").textContent = "Reconnecting";
+  };
+}
+
+$("searchInput").addEventListener("input", renderList);
+$("btnRefresh").addEventListener("click", () => { fetchEpisodes(); toast("Refreshed"); });
+$("btnStop").addEventListener("click", stopRender);
+$("btnNew").addEventListener("click", () => $("newModal").showModal());
+$("btnCancelModal").addEventListener("click", () => $("newModal").close());
+$("newForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const res = await fetch("/api/episodes", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(Object.fromEntries(fd.entries())),
+  });
+  const data = await res.json();
+  if (!res.ok) { toast(data.error || "Create failed"); return; }
+  $("newModal").close();
+  e.target.reset();
+  toast(`Created ${data.slug}`);
+  selectedSlug = data.slug;
+  await fetchEpisodes();
+});
+
+fetchEpisodes();
+connectStream();
+</script>
+</body>
+</html>

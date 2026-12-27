@@ -7,12 +7,13 @@ Uses **Bun.js** as the sole sequential orchestrator so each subprocess loads, wr
 ## Commands
 
 ```bash
-bun run check                         # Preflight check: RAM, binaries, models, voices, themes
-bun run plan "your story idea here"   # Stage 1: generate work/storyboard.json via llama-cli
-bun run candidates 3                  # Optional: render 3 seeded PNGs per scene to pick the best
-bun run render                        # Run Stages 2–5 -> out/<slug>.mp4
-bun run export                        # Copy latest out/*.mp4 (+ .srt/thumb) to /mnt/sdcard/Movies/pocket-montage/
-bun run clean                         # Clear work/scenes and work/audio
+bun run ui                                 # Launch lightweight Bun dashboard (http://127.0.0.1:3456)
+bun run check                              # Preflight check: RAM, binaries, models, voices, themes
+bun run plan "your story idea here"        # Stage 1: generate work/storyboard.json via llama-cli
+bun run candidates 3                       # Optional: render 3 seeded PNGs per scene to pick the best
+bun run render --project episodes/<slug>   # Render an isolated episode (omit --project for legacy ./work)
+bun run export --project episodes/<slug>   # Copy finished outputs to /mnt/sdcard/Movies/pocket-montage/
+bun run clean                              # Clear legacy work/scenes and work/audio
 ```
 
 ## Key Features

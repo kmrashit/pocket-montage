@@ -1,0 +1,33 @@
+# pocket-montage — Agent Orchestration Guide
+
+Rules for coding and content-production agents working in this repository:
+
+## Hard Runtime Constraints
+- **Orchestrator:** TypeScript / **Bun.js only**. Do not add Python venvs, Docker, Ollama daemons, React/Vite/Next build pipelines, or headless Chromium/Remotion.
+- **Sequential inference:** Run `llama-cli`, `piper`, `sd-cli`, and `ffmpeg` strictly one subprocess at a time so each exits and releases RAM before the next begins.
+- **Host target:** ARM64 (`aarch64`) Ubuntu chroot on Poco X3 (~4 GB free RAM budget when apps are closed).
+- **FFmpeg-first VFX:** Use FFmpeg filters (`zoompan`, `xfade`, `sidechaincompress`, `loudnorm`, `eq`, `subtitles`/`ass`) for motion, transitions, ducking, color grading, and captions.
+
+## Episode Workflow (One Folder per Video)
+Each video lives in `episodes/<NNN-slug>/` (gitignored):
+1. `brief.md` — Story idea, target duration, moral, theme (`forest`, `christmas`, `halloween`, `bedtime`), format (`1080x1920` **OR** `1920x1080`).
+2. `cast.json` — Distinct recurring characters (`visual_lock`, `negative_prompt`, `seed_base`, `tone`, `voice`). **Keep 1 character per frame** when rendering with 1-step `SDXS-512` to avoid concept bleeding.
+3. `storyboard.json` — Approved shot list conforming to `storyboard.schema.json`.
+4. `scenes/` & `scenes/candidates/` — Generated PNGs and picked winners.
+5. `audio/` — Per-scene Piper WAVs (audio-first timing via `ffprobe`).
+6. `state.json` — Live checkpoint written by `render.ts` for pause/resume and the Bun UI dashboard.
+7. `out/` — Final `.mp4` (+ optional `.srt`, `thumb.jpg`, `metadata.json`).
+
+## Director Guides
+Consult the cherry-picked OpenMontage Markdown guides in `.agents/` before planning scripts, character designs, rigs, color grading, or captions:
+- `.agents/core/` (`ffmpeg.md`, `color-grading.md`, `subtitle-sync.md`)
+- `.agents/creative/` (`animated-drawing.md`, `animation-pipeline.md`, `broll-planning.md`, `long-form.md`)
+- `.agents/pipelines/character-animation/` (`character-design-director.md`, `rig-plan-director.md`, `script-director.md`, `scene-director.md`, `publish-director.md`)
+
+## Commands
+```bash
+bun run check                              # Preflight: RAM, binaries, models, voices, themes
+bun run render --project episodes/<slug>   # Render an isolated episode
+bun run export --project episodes/<slug>   # Copy final video to /mnt/sdcard/Movies/pocket-montage/
+bun run ui                                 # Launch lightweight Bun dashboard (port 3456)
+```
