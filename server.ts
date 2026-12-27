@@ -1,6 +1,16 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
 import { basename, extname, join, resolve } from "path";
-import { loadAutoStorySeeds, loadImagePrompts, loadPromptDefaults, loadViewPrompts, type CameraView } from "./prompts.ts";
+import {
+  formatVisualPromptForSd,
+  loadAutoStorySeeds,
+  loadImagePrompts,
+  loadPromptDefaults,
+  loadViewPrompts,
+  selectCastForStory,
+  type CameraView,
+  type CharacterFraming,
+  type CharacterGroup,
+} from "./prompts.ts";
 
 const PORT = Number(process.env.PM_PORT ?? 3456);
 const HOST = process.env.PM_HOST ?? "0.0.0.0";
@@ -14,7 +24,11 @@ const SLUG_RE = /^[a-z0-9][a-z0-9-_]*$/;
 interface CastMember {
   id: string;
   name: string;
+  group?: CharacterGroup;
   species?: string;
+  framing?: CharacterFraming;
+  themes?: string[];
+  keywords?: string[];
   visual_lock?: string;
   negative_prompt?: string;
   seed_base?: number;
@@ -558,6 +572,7 @@ function createStoryScaffold(opts: {
   fps: number;
   idea?: string;
   characterId?: string;
+  characterGroup?: string;
 }): string {
   const dir = join(STORIES_DIR, opts.slug);
   mkdirSync(join(dir, "scenes", "candidates"), { recursive: true });
@@ -566,15 +581,26 @@ function createStoryScaffold(opts: {
 
   const allCast = loadCastMap();
   const chosenChar = opts.characterId ? allCast[opts.characterId.toLowerCase()] : undefined;
-  const storyCast = chosenChar ? { [chosenChar.id]: chosenChar } : allCast;
+  const effectiveGroup = chosenChar?.group ?? opts.characterGroup;
+  const selected = selectCastForStory(allCast, opts.idea ?? opts.title, opts.theme, { group: effectiveGroup, maxCount: 6 });
+  const storyCast = chosenChar
+    ? { [chosenChar.id]: chosenChar }
+    : Object.fromEntries(selected.members.map((m) => [m.id, m]));
+  const isScenicGroup = (chosenChar?.framing ?? selected.members[0]?.framing) === "scenic_object";
+  const isPortraitGroup = (chosenChar?.framing ?? selected.members[0]?.framing) === "storybook_portrait";
+  const styleDesc = isPortraitGroup
+    ? "Storybook friends illustration (2 boys, 2 girls — multi-character scenes allowed)"
+    : isScenicGroup
+      ? "Storybook scenic object (no hoodies, natural lighting)"
+      : "Face-hidden animal storybook (back view, top-down overhead, side profile with hoodie, over-the-shoulder)";
 
   writeFileSync(
     join(dir, "brief.md"),
-    `# ${opts.title}\n\n- Format: ${opts.resolution}\n- Theme: ${opts.theme}\n- Visual Style: Face-hidden animal storybook (back view, top-down overhead, side profile with hoodie, over-the-shoulder)\n- Story idea: ${opts.idea ?? ""}\n`,
+    `# ${opts.title}\n\n- Format: ${opts.resolution}\n- Theme: ${opts.theme}\n- Character group: ${effectiveGroup ?? selected.group}\n- Visual Style: ${styleDesc}\n- Story idea: ${opts.idea ?? ""}\n`,
   );
   writeFileSync(join(dir, "cast.json"), JSON.stringify({ characters: storyCast }, null, 2) + "\n");
 
-  const lead = chosenChar?.id ?? Object.keys(allCast)[0];
+  const lead = chosenChar?.id ?? selected.members[0]?.id ?? Object.keys(allCast)[0];
   const defaults = loadPromptDefaults();
   writeFileSync(
     join(dir, "storyboard.json"),
@@ -588,14 +614,14 @@ function createStoryScaffold(opts: {
           art_style: defaults.attributes.art_style,
           palette: defaults.attributes.palette,
           setting: defaults.attributes.setting,
-          outfit: chosenChar?.visual_lock ?? defaults.attributes.outfit,
+          outfit: chosenChar?.visual_lock ?? selected.members[0]?.visual_lock ?? defaults.attributes.outfit,
         },
         scenes: [
           {
             id: 1,
             speaker: defaults.starterScene.speaker,
             ...(lead ? { characters: [lead] } : {}),
-            view: defaults.starterScene.view,
+            view: isScenicGroup || isPortraitGroup ? "scenic" : defaults.starterScene.view,
             narration: defaults.starterScene.narration,
             visual_prompt: defaults.starterScene.visual_prompt,
             motion: defaults.starterScene.motion,
@@ -616,6 +642,7 @@ function launchRenderJob(slug: string, body: {
   regenImages?: boolean;
   mergeOnly?: boolean;
   theme?: string;
+  group?: string;
   prompt?: string;
   resolution?: string;
   scenes?: number;
@@ -629,6 +656,7 @@ function launchRenderJob(slug: string, body: {
   if (body.candidatesOnly) args.push("--candidates-only");
   if (body.regenImages) args.push("--regen-images");
   if (body.theme) args.push("--theme", body.theme);
+  if (body.group && ["animals", "weather", "fruits", "friends"].includes(body.group)) args.push("--group", body.group);
 
   const pauseFile = join(STORIES_DIR, slug, ".pause");
   if (existsSync(pauseFile)) rmSync(pauseFile, { force: true });
@@ -840,19 +868,32 @@ const server = Bun.serve({
         theme?: string;
         scenes?: number;
         characterId?: string;
+        characterGroup?: string;
         candidates?: number;
       };
       const allCast = Object.values(loadCastMap());
-      const pickedChar =
-        (body.characterId && allCast.find((c) => c.id.toLowerCase() === body.characterId!.toLowerCase())) ||
-        allCast[Math.floor(Math.random() * allCast.length)];
-      const seeds = loadAutoStorySeeds();
-      const seed = seeds[Math.floor(Math.random() * seeds.length)] ?? {
+      const castMap = loadCastMap();
+      const explicitChar = body.characterId
+        ? allCast.find((c) => c.id.toLowerCase() === body.characterId!.toLowerCase())
+        : undefined;
+      const reqGroup =
+        body.characterGroup && ["animals", "weather", "fruits", "friends"].includes(body.characterGroup)
+          ? body.characterGroup
+          : explicitChar?.group;
+      const allSeeds = loadAutoStorySeeds();
+      const matchingSeeds = reqGroup ? allSeeds.filter((s) => (s.group ?? "animals") === reqGroup) : allSeeds;
+      const seedPool = matchingSeeds.length > 0 ? matchingSeeds : allSeeds;
+      const seed = seedPool[Math.floor(Math.random() * seedPool.length)] ?? {
         title: "A Cozy Forest Walk",
         theme: "peaceful",
+        group: "animals" as CharacterGroup,
         idea: "Follows {name} along a quiet sunlit forest trail.",
       };
-      const charName = pickedChar ? `${pickedChar.name} the ${pickedChar.species ?? "woodland friend"}` : "a cozy little fox kit";
+      const selected = selectCastForStory(castMap, body.prompt?.trim() || seed.idea, (body.theme ?? seed.theme).trim(), {
+        group: reqGroup ?? seed.group,
+      });
+      const pickedChar = explicitChar ?? selected.members[0] ?? allCast[Math.floor(Math.random() * allCast.length)];
+      const charName = pickedChar ? `${pickedChar.name} the ${pickedChar.species ?? "storybook friend"}` : "a cozy little fox kit";
       const idea = body.prompt?.trim() || seed.idea.replace("{name}", charName);
       const title = body.prompt?.trim()
         ? body.prompt.trim().split(/[.!?]/)[0]!.slice(0, 48).trim() || seed.title
@@ -871,12 +912,14 @@ const server = Bun.serve({
         fps: 30,
         idea,
         characterId: pickedChar?.id,
+        characterGroup: reqGroup ?? selected.group,
       });
 
       const pid = launchRenderJob(slug, {
         prompt: idea,
         resolution,
         theme,
+        group: reqGroup ?? selected.group,
         scenes,
         candidates,
       });
@@ -893,6 +936,7 @@ const server = Bun.serve({
         theme?: string;
         fps?: number;
         characterId?: string;
+        characterGroup?: string;
         idea?: string;
       };
       const slug = (body.slug ?? "").trim().toLowerCase();
@@ -914,6 +958,7 @@ const server = Bun.serve({
         fps,
         idea: body.idea?.trim(),
         characterId: body.characterId?.trim() || undefined,
+        characterGroup: body.characterGroup?.trim() || undefined,
       });
       return Response.json({ slug }, { status: 201 });
     }
@@ -1002,6 +1047,7 @@ const server = Bun.serve({
           regenImages?: boolean;
           mergeOnly?: boolean;
           theme?: string;
+          group?: string;
           prompt?: string;
           resolution?: string;
           scenes?: number;
@@ -1114,9 +1160,8 @@ const server = Bun.serve({
         writeFileSync(sbPath, JSON.stringify(sb, null, 2) + "\n");
 
         const castMap = loadCastMap(join(dir, "cast.json"));
-        const primaryKey = scene.characters?.[0]?.toLowerCase();
-        const primary = primaryKey ? castMap[primaryKey] : undefined;
-        const hasChar = Boolean(primaryKey && scene.view !== "scenic");
+        const charKeys = scene.characters ?? [];
+        const members = charKeys.map((k) => castMap[k.toLowerCase()]).filter((m): m is CastMember => Boolean(m));
 
         const attrs = sb.attributes;
         const imgPrompts = loadImagePrompts(cfg.image.stylePrefix ?? "", cfg.image.negativePrompt ?? "");
@@ -1126,24 +1171,38 @@ const server = Bun.serve({
         const negParts: string[] = [];
         if (imgPrompts.negativePrompt) negParts.push(imgPrompts.negativePrompt);
 
-        if (hasChar) {
-          const cycle = imgPrompts.views.autoViewCycle;
-          const viewKey: Exclude<CameraView, "scenic"> =
-            scene.view && scene.view !== "scenic"
-              ? scene.view
-              : cycle[(Math.max(1, scene.id) - 1) % cycle.length]!;
-          promptParts.push(imgPrompts.views.views[viewKey]);
-          if (attrs?.outfit?.trim()) {
+        if (members.length > 0) {
+          const primary = members[0]!;
+          const isMulti = members.length > 1;
+          const isFaceHidden = primary.framing === "face_hidden" || (!primary.framing && primary.group === "animals");
+          if (!isMulti && isFaceHidden && scene.view !== "scenic") {
+            const cycle = imgPrompts.views.autoViewCycle;
+            const viewKey: Exclude<CameraView, "scenic"> =
+              scene.view && scene.view !== "scenic"
+                ? scene.view
+                : cycle[(Math.max(1, scene.id) - 1) % cycle.length]!;
+            promptParts.push(imgPrompts.views.views[viewKey]);
+          }
+          if (isMulti) {
+            for (const m of members) {
+              if (m.visual_lock?.trim()) promptParts.push(m.visual_lock.trim());
+              if (m.negative_prompt?.trim()) negParts.push(m.negative_prompt.trim());
+            }
+          } else if (isFaceHidden && scene.view !== "scenic" && attrs?.outfit?.trim()) {
             promptParts.push(attrs.outfit.trim());
-          } else if (primary?.visual_lock?.trim()) {
+          } else if (primary.visual_lock?.trim() && !(isFaceHidden && scene.view === "scenic")) {
             promptParts.push(primary.visual_lock.trim());
           }
-          if (primary?.negative_prompt?.trim()) negParts.push(primary.negative_prompt.trim());
-          negParts.push(imgPrompts.views.faceHiddenNegative);
+          if (!isMulti && primary.negative_prompt?.trim()) negParts.push(primary.negative_prompt.trim());
+          if (!isMulti && isFaceHidden && scene.view !== "scenic" && imgPrompts.views.faceHiddenNegative) {
+            negParts.push(imgPrompts.views.faceHiddenNegative);
+          }
         }
-        promptParts.push(scene.visual_prompt.trim());
-        if (attrs?.palette?.trim()) promptParts.push(attrs.palette.trim());
-        if (attrs?.setting?.trim() && scene.view === "scenic") promptParts.push(attrs.setting.trim());
+        promptParts.push(formatVisualPromptForSd(scene.visual_prompt));
+        if (attrs?.palette?.trim()) promptParts.push(attrs.palette.replace(/_/g, " ").trim());
+        if (attrs?.setting?.trim() && scene.view === "scenic" && members.length === 0) {
+          promptParts.push(attrs.setting.replace(/_/g, " ").trim());
+        }
 
         const dedupNeg = Array.from(new Set(negParts.flatMap((n) => n.split(",").map((s) => s.trim()).filter(Boolean)))).join(", ");
         const tag = String(sceneId).padStart(2, "0");

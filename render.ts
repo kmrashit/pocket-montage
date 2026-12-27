@@ -1,6 +1,14 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
 import { basename, join } from "path";
-import { buildStoryboardPrompt, loadImagePrompts, type CameraView } from "./prompts.ts";
+import {
+  buildStoryboardPrompt,
+  formatVisualPromptForSd,
+  loadImagePrompts,
+  selectCastForStory,
+  type CameraView,
+  type CharacterFraming,
+  type CharacterGroup,
+} from "./prompts.ts";
 import { sendBundleToTelegram } from "./telegram.ts";
 
 type Motion = "zoom_in" | "zoom_out" | "pan_left" | "pan_right";
@@ -23,6 +31,11 @@ interface ThemeConfig {
 interface CastMember {
   id: string;
   name: string;
+  group?: CharacterGroup;
+  species?: string;
+  framing?: CharacterFraming;
+  themes?: string[];
+  keywords?: string[];
   visual_lock?: string;
   negative_prompt?: string;
   seed_base?: number;
@@ -422,29 +435,42 @@ function buildImagePrompt(
 
   let seedBase = cfg.image.seedBase + scene.id * 100;
   const charKeys = scene.characters ?? [];
-  const hasCharacter = charKeys.length > 0 && scene.view !== "scenic";
-  if (hasCharacter) {
-    const primary = cast[charKeys[0]!.toLowerCase()];
-    const cycle = imgPrompts.views.autoViewCycle;
-    const viewKey: Exclude<CameraView, "scenic"> =
-      scene.view && scene.view !== "scenic"
-        ? scene.view
-        : cycle[(Math.max(1, scene.id) - 1) % cycle.length]!;
-    parts.push(imgPrompts.views.views[viewKey]);
-    // Keep outfit minimal & identical across every character scene (fits SD1.x 77-token CLIP window)
-    if (attributes?.outfit?.trim()) {
+  const members = charKeys.map((k) => cast[k.toLowerCase()]).filter((m): m is CastMember => Boolean(m));
+  if (members.length > 0) {
+    const primary = members[0]!;
+    const isMulti = members.length > 1;
+    const isFaceHidden = primary.framing === "face_hidden" || (!primary.framing && primary.group === "animals");
+    if (!isMulti && isFaceHidden && scene.view !== "scenic") {
+      const cycle = imgPrompts.views.autoViewCycle;
+      const viewKey: Exclude<CameraView, "scenic"> =
+        scene.view && scene.view !== "scenic"
+          ? scene.view
+          : cycle[(Math.max(1, scene.id) - 1) % cycle.length]!;
+      parts.push(imgPrompts.views.views[viewKey]);
+    }
+    if (isMulti) {
+      // Multi-person/ensemble scene: include EVERY character's distinct appearance + outfit
+      for (const m of members) {
+        if (m.visual_lock?.trim()) parts.push(m.visual_lock.trim());
+        if (m.negative_prompt) negParts.push(m.negative_prompt);
+      }
+    } else if (isFaceHidden && scene.view !== "scenic" && attributes?.outfit?.trim()) {
       parts.push(attributes.outfit.trim());
-    } else if (primary?.visual_lock?.trim()) {
+    } else if (primary.visual_lock?.trim() && !(isFaceHidden && scene.view === "scenic")) {
       parts.push(primary.visual_lock.trim());
     }
-    if (primary?.negative_prompt) negParts.push(primary.negative_prompt);
-    negParts.push(imgPrompts.views.faceHiddenNegative);
-    if (typeof primary?.seed_base === "number") seedBase = primary.seed_base + scene.id * 10;
+    if (!isMulti && primary.negative_prompt) negParts.push(primary.negative_prompt);
+    if (!isMulti && isFaceHidden && scene.view !== "scenic" && imgPrompts.views.faceHiddenNegative) {
+      negParts.push(imgPrompts.views.faceHiddenNegative);
+    }
+    if (typeof primary.seed_base === "number") seedBase = primary.seed_base + scene.id * 10;
   }
 
-  parts.push(scene.visual_prompt.trim());
-  if (attributes?.palette?.trim()) parts.push(attributes.palette.trim());
-  if (attributes?.setting?.trim() && scene.view === "scenic") parts.push(attributes.setting.trim());
+  parts.push(formatVisualPromptForSd(scene.visual_prompt));
+  if (attributes?.palette?.trim()) parts.push(attributes.palette.replace(/_/g, " ").trim());
+  if (attributes?.setting?.trim() && (scene.view === "scenic" && members.length === 0)) {
+    parts.push(attributes.setting.replace(/_/g, " ").trim());
+  }
 
   return {
     prompt: parts.filter(Boolean).join(", "),
@@ -572,7 +598,7 @@ async function generateStoryboard(
   cfg: Config,
   paths: ProjectPaths,
   storyPrompt: string,
-  opts?: { resolution?: string; theme?: string; targetScenes?: number },
+  opts?: { resolution?: string; theme?: string; targetScenes?: number; group?: string },
 ): Promise<void> {
   if (!existsSync(cfg.bins.llama)) throw new Error(`Missing ${cfg.bins.llama}`);
   if (!existsSync(cfg.llm.model)) throw new Error(`Missing LLM model ${cfg.llm.model}`);
@@ -582,8 +608,13 @@ async function generateStoryboard(
   const theme = opts?.theme ?? "forest";
   const targetScenes = opts?.targetScenes ?? 6;
   const cast = loadCast(paths.castPath);
-  const castSummary = Object.values(cast)
-    .map((c) => `${c.id} (${c.name}: ${c.visual_lock ?? c.tone ?? "original animal character"})`)
+  const selected = selectCastForStory(cast, storyPrompt, theme, { group: opts?.group });
+  console.log(`[CAST] Selected group="${selected.group}" (${selected.members.map((c) => c.id).join(", ") || "none"})`);
+  const castSummary = selected.members
+    .map((c) => {
+      const mode = c.framing === "storybook_portrait" ? "scenic (full storybook look; may pair 1-4 friends)" : c.framing === "scenic_object" ? "scenic" : "back/top/side_hoodie/over_shoulder";
+      return `${c.id} (${c.name}, ${c.species ?? c.group ?? "character"}, view=${mode}: ${c.visual_lock ?? c.tone ?? "storybook character"})`;
+    })
     .join("; ");
 
   const { width: resW, height: resH } = parseResolution(resolution);
@@ -763,6 +794,7 @@ async function main(): Promise<void> {
     const mergeOnly = Bun.argv.includes("--merge-only");
     const resOverride = getFlagValue("--resolution") ?? undefined;
     const themeFlag = getFlagValue("--theme") ?? undefined;
+    const groupFlag = getFlagValue("--group") ?? undefined;
     const scenesFlag = getFlagValue("--scenes");
     const targetScenes = scenesFlag ? Math.max(2, Number.parseInt(scenesFlag, 10)) : undefined;
 
@@ -774,6 +806,7 @@ async function main(): Promise<void> {
         resolution: resOverride,
         theme: themeFlag,
         targetScenes,
+        group: groupFlag,
       });
       if (Bun.argv.includes("--plan-only")) {
         state.status = "done";

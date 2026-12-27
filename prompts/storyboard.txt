@@ -1,15 +1,23 @@
-Return ONLY valid JSON matching the provided schema for a {{resolution}} 30fps original animated animal kids story video storyboard.
+Return ONLY valid JSON matching the provided schema for a {{resolution}} 30fps original kids storybook video storyboard.
 
 Theme: {{theme}}. Create {{targetScenes}} clear scenes with a wholesome story arc (hook, gentle problem, playful tries, warm moral ending).
 
 {{durationRule}}
 
-ALWAYS fill the top-level "attributes" object with SHORT, minimal phrases (3-7 words each) that lock consistency across ALL scenes: "art_style" (e.g. cozy storybook watercolor, soft daylight), "palette" (3 colors max), "setting" (main world), and "outfit" (EXACT single animal species + hoodie/cloak/bag colors, e.g. ginger fox kit, forest-green hoodie, tan pack).
+ALWAYS fill the top-level "attributes" object with SHORT phrases (3-7 words each) that lock consistency across ALL scenes: "art_style" (e.g. cozy storybook watercolor, soft daylight), "palette" (3 colors max, plain spaces — never underscores), "setting" (main world), and "outfit" (EXACT visual look of the lead character or group).
 
 {{castRule}}
 
-Visual framing rule: For EVERY character scene, set "view" to "back", "top", "side_hoodie", or "over_shoulder" so face details stay hidden. Use "scenic" (no characters) for environment-only shots.
+Visual framing rule:
+- For animal characters, keep max 1 character per scene and set "view" to "back", "top", "side_hoodie", or "over_shoulder" so face details stay hidden.
+- For friends (2 boys and 2 girls), a single scene may include 1 to 4 friends together in "characters"; set "view" to "scenic" so their full storybook appearance and outfits show clearly.
+- For weather or fruit characters (cloud, sun, thunder cloud, water drops, banana, orange, apple), set "view" to "scenic" so they render naturally without hoodies.
+- Use "scenic" (no characters) for environment-only shots.
 
-Keep each scene visual_prompt SHORT (8-15 words) describing ONLY action/location/lighting. Do NOT repeat or change clothing colors inside scene visual_prompt — attributes.outfit handles that globally.
+Two-line visual_prompt rule (STRICT):
+Write EVERY scene's "visual_prompt" as EXACTLY 2 short, rich sentences separated by a newline (24-38 words total, natural English spaces, NO underscores):
+- Line 1 (Subject, angle & action): exact subject(s), camera angle/framing, and what is happening.
+- Line 2 (Setting, props & lighting): detailed environment, foreground/background props, colors, time of day, and light direction.
+Keep each friend's outfit consistent with their cast description (do not swap clothes between scenes).
 
 Story idea: {{storyPrompt}}

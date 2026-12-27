@@ -2,6 +2,20 @@ import { existsSync, readFileSync } from "fs";
 import { join, resolve } from "path";
 
 export type CameraView = "back" | "top" | "side_hoodie" | "over_shoulder" | "scenic";
+export type CharacterGroup = "animals" | "weather" | "fruits" | "friends";
+export type CharacterFraming = "face_hidden" | "scenic_object" | "storybook_portrait";
+
+export interface CastMemberLike {
+  id: string;
+  name: string;
+  group?: CharacterGroup;
+  species?: string;
+  framing?: CharacterFraming;
+  themes?: string[];
+  keywords?: string[];
+  visual_lock?: string;
+  tone?: string;
+}
 
 export interface ViewPromptsConfig {
   views: Record<Exclude<CameraView, "scenic">, string>;
@@ -12,6 +26,7 @@ export interface ViewPromptsConfig {
 export interface AutoStorySeed {
   title: string;
   theme: string;
+  group?: CharacterGroup;
   idea: string;
 }
 
@@ -42,16 +57,22 @@ export interface PromptDefaults {
 
 const PROMPTS_DIR = resolve(import.meta.dir, "prompts");
 
+const GROUP_KEYWORDS: Record<CharacterGroup, string[]> = {
+  friends: ["friend", "friends", "kid", "kids", "child", "children", "boy", "girl", "school", "village", "neighborhood", "team", "classmates", "siblings", "group", "amy", "rosy", "max", "leo"],
+  weather: ["cloud", "clouds", "sun", "sunny", "sunbeam", "thunder", "storm", "rain", "raindrop", "water drop", "water drops", "rainbow", "sky", "breeze", "weather", "lightning"],
+  fruits: ["fruit", "fruits", "banana", "orange", "apple", "orchard", "picnic", "basket", "juice", "sweet", "snack", "healthy", "citrus", "grove"],
+  animals: ["animal", "animals", "fox", "cat", "kitten", "bear", "owl", "lion", "tiger", "chameleon", "horse", "pony", "bunny", "rabbit", "hedgehog", "forest", "woods", "jungle", "savanna", "meadow"],
+};
+
 const FALLBACK_VIEWS: ViewPromptsConfig = {
   views: {
-    back: "rear back view from behind, hood up",
-    top: "top-down overhead view, rounded hood from above",
-    side_hoodie: "side profile silhouette, oversized raised hood",
-    over_shoulder: "over-the-shoulder rear view, raised hood",
+    back: "seen strictly from behind, rear view facing away, hood pulled up, walking away into distance",
+    top: "high overhead bird's-eye top-down view looking straight down, rounded hood silhouette from above",
+    side_hoodie: "distant wide shot, side silhouette facing right, deep oversized hood covering head",
+    over_shoulder: "over-the-shoulder rear view looking outward at scenery, back of raised hood in foreground",
   },
   autoViewCycle: ["back", "side_hoodie", "top", "over_shoulder"],
-  faceHiddenNegative:
-    "front view, facing camera, visible face, eyes, pupils, snout, nose, mouth, close-up face, portrait, looking at viewer",
+  faceHiddenNegative: "",
 };
 
 function readText(relPath: string): string {
@@ -89,7 +110,7 @@ export function loadImagePrompts(fallbackStyle = "", fallbackNegative = ""): {
 export function loadPromptDefaults(): PromptDefaults {
   return readJson<PromptDefaults>("image/defaults.json", {
     attributes: {
-      art_style: "cozy animated storybook illustration, soft daylight",
+      art_style: "cozy storybook watercolor, warm daylight",
       palette: "warm cream, sage green, soft gold",
       setting: "peaceful sunlit woodland meadow",
       outfit: "ginger fox kit, forest-green hoodie up, tan pack",
@@ -98,7 +119,8 @@ export function loadPromptDefaults(): PromptDefaults {
       speaker: "narrator_f",
       view: "back",
       narration: "Once upon a time, a cozy new adventure began along the quiet forest trail.",
-      visual_prompt: "cozy sunlit forest path lined with soft moss and gentle morning mist",
+      visual_prompt:
+        "A ginger fox kit walks strictly from behind along a mossy sunlit forest path.\nTall misty pines frame glowing morning light beams and soft cream wildflowers along the edges.",
       motion: "zoom_in",
       duration_sec: 4,
     },
@@ -107,14 +129,71 @@ export function loadPromptDefaults(): PromptDefaults {
       landscape: "Use comfortable 6-10s narration lines.",
     },
     castRules: {
-      withCast: "Original recurring cast you may use (max 1 character id per scene in \"characters\"): {{castSummary}}.",
-      empty: "Invent 1 original animated animal character wearing a cozy hoodie/poncho/cloak so it stays consistent.",
+      withCast: "Use ONLY this story-matched cast (max 1 character id per scene in \"characters\"): {{castSummary}}.",
+      empty: "Invent 1 original storybook character or scenic element so it stays consistent.",
     },
   });
 }
 
 export function loadAutoStorySeeds(): AutoStorySeed[] {
   return readJson<AutoStorySeed[]>("stories/auto-seeds.json", []);
+}
+
+export function formatVisualPromptForSd(raw: string): string {
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.replace(/_/g, " ").trim().replace(/[.;]+$/, ""))
+    .filter(Boolean)
+    .join(", ");
+}
+
+export function detectCharacterGroup(storyPrompt: string, theme: string, explicitGroup?: string): CharacterGroup {
+  if (explicitGroup === "animals" || explicitGroup === "weather" || explicitGroup === "fruits" || explicitGroup === "friends") {
+    return explicitGroup;
+  }
+  const haystack = `${storyPrompt} ${theme}`.toLowerCase();
+  const scores: Record<CharacterGroup, number> = { friends: 0, weather: 0, fruits: 0, animals: 0 };
+  for (const grp of ["friends", "weather", "fruits", "animals"] as CharacterGroup[]) {
+    for (const kw of GROUP_KEYWORDS[grp]) {
+      if (haystack.includes(kw)) scores[grp] += kw.includes(" ") ? 2 : 1;
+    }
+  }
+  if (scores.friends > scores.animals && scores.friends >= scores.weather && scores.friends >= scores.fruits) return "friends";
+  if (scores.weather > scores.animals && scores.weather >= scores.fruits) return "weather";
+  if (scores.fruits > scores.animals && scores.fruits > scores.weather) return "fruits";
+  return "animals";
+}
+
+export function selectCastForStory<T extends CastMemberLike>(
+  cast: Record<string, T>,
+  storyPrompt: string,
+  theme: string,
+  opts?: { group?: string; maxCount?: number },
+): { group: CharacterGroup; members: T[] } {
+  const all = Object.values(cast);
+  if (all.length === 0) return { group: "animals", members: [] };
+
+  const group = detectCharacterGroup(storyPrompt, theme, opts?.group);
+  const haystack = `${storyPrompt} ${theme}`.toLowerCase();
+  const themeKey = theme.trim().toLowerCase();
+
+  let pool = all.filter((c) => (c.group ?? "animals") === group);
+  if (pool.length === 0) pool = all;
+
+  const scored = pool.map((c) => {
+    let score = 0;
+    if (haystack.includes(c.id.toLowerCase().replace(/_/g, " ")) || haystack.includes(c.name.toLowerCase())) score += 6;
+    if (c.species && haystack.includes(c.species.toLowerCase())) score += 5;
+    for (const kw of c.keywords ?? []) {
+      if (haystack.includes(kw.toLowerCase())) score += 2;
+    }
+    if ((c.themes ?? []).some((t) => t.toLowerCase() === themeKey)) score += 2;
+    return { c, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score || a.c.name.localeCompare(b.c.name));
+  const limit = opts?.maxCount ?? (group === "animals" ? 3 : 4);
+  return { group, members: scored.slice(0, limit).map((s) => s.c) };
 }
 
 export function buildStoryboardPrompt(vars: {

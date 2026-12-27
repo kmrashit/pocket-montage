@@ -259,11 +259,23 @@
     <form method="dialog" id="autoForm">
       <h3 style="margin:0 0 6px;font-size:15px">Auto-Make New Video</h3>
       <div class="muted" style="font-size:12px;margin-bottom:12px">Creates a new story folder, plans scenes with original hooded animal characters (back / top / side hoodie views), generates voiceover + DreamShaper images, and merges the final video automatically.</div>
-      <div class="field" style="margin-bottom:9px">
-        <label>Main Character</label>
-        <select name="characterId" id="autoCharacter">
-          <option value="">Auto-pick original animal</option>
-        </select>
+      <div class="row" style="margin-bottom:9px">
+        <div class="field" style="flex:1">
+          <label>Character Group</label>
+          <select name="characterGroup" id="autoGroup">
+            <option value="">Auto-match story</option>
+            <option value="friends">Friends (2 boys, 2 girls)</option>
+            <option value="animals">Animals</option>
+            <option value="weather">Weather (Sky/Rain)</option>
+            <option value="fruits">Fruits (Orchard/Picnic)</option>
+          </select>
+        </div>
+        <div class="field" style="flex:1">
+          <label>Main Character</label>
+          <select name="characterId" id="autoCharacter">
+            <option value="">Auto-pick from group</option>
+          </select>
+        </div>
       </div>
       <div class="row" style="margin-bottom:9px">
         <div class="field" style="flex:1">
@@ -326,11 +338,23 @@
           </select>
         </div>
       </div>
-      <div class="field" style="margin-bottom:9px">
-        <label>Main Character (face-hidden hoodie style)</label>
-        <select name="characterId" id="modalCharacter">
-          <option value="">All starter characters</option>
-        </select>
+      <div class="row" style="margin-bottom:9px">
+        <div class="field" style="flex:1">
+          <label>Character Group</label>
+          <select name="characterGroup" id="modalGroup">
+            <option value="">Auto-match story</option>
+            <option value="friends">Friends (2 boys, 2 girls)</option>
+            <option value="animals">Animals</option>
+            <option value="weather">Weather (Sky/Rain)</option>
+            <option value="fruits">Fruits (Orchard/Picnic)</option>
+          </select>
+        </div>
+        <div class="field" style="flex:1">
+          <label>Main Character</label>
+          <select name="characterId" id="modalCharacter">
+            <option value="">Story-matched cast</option>
+          </select>
+        </div>
       </div>
       <div class="field" style="margin-bottom:9px">
         <label>Target Length (Shorts must be &lt; 3 min)</label>
@@ -947,9 +971,18 @@ async function fetchStories() {
   }
   if (Array.isArray(data.characters)) {
     characters = data.characters;
-    const charOpts = characters.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}${c.species ? ` (${esc(c.species)})` : ""}</option>`).join("");
-    $("autoCharacter").innerHTML = `<option value="">Auto-pick original animal</option>${charOpts}`;
-    $("modalCharacter").innerHTML = `<option value="">All starter characters</option>${charOpts}`;
+    const labels = { friends: "Friends (2 boys, 2 girls)", animals: "Animals", weather: "Weather", fruits: "Fruits" };
+    const grouped = { friends: [], animals: [], weather: [], fruits: [] };
+    for (const c of characters) {
+      const g = grouped[c.group] ? c.group : "animals";
+      grouped[g].push(c);
+    }
+    const charOpts = ["friends", "animals", "weather", "fruits"]
+      .filter((g) => grouped[g].length)
+      .map((g) => `<optgroup label="${labels[g]}">${grouped[g].map((c) => `<option value="${esc(c.id)}">${esc(c.name)}${c.species ? ` (${esc(c.species)})` : ""}</option>`).join("")}</optgroup>`)
+      .join("");
+    $("autoCharacter").innerHTML = `<option value="">Auto-pick from group</option>${charOpts}`;
+    $("modalCharacter").innerHTML = `<option value="">Story-matched cast</option>${charOpts}`;
   }
   if (data.job) updateMetrics(null, data.job);
   if (!selectedSlug && stories.length) selectedSlug = stories[0].slug;
@@ -1173,6 +1206,7 @@ $("autoForm").addEventListener("submit", async (e) => {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
+      characterGroup: raw.characterGroup || undefined,
       characterId: raw.characterId || undefined,
       resolution: raw.resolution,
       theme: raw.theme,
@@ -1205,6 +1239,7 @@ $("newForm").addEventListener("submit", async (e) => {
       title: raw.title,
       resolution: raw.resolution,
       theme: raw.theme,
+      characterGroup: raw.characterGroup || undefined,
       characterId: raw.characterId || undefined,
       idea: String(raw.prompt || "").trim() || undefined,
     }),
@@ -1223,6 +1258,7 @@ $("newForm").addEventListener("submit", async (e) => {
         prompt: String(raw.prompt).trim(),
         resolution: raw.resolution,
         theme: raw.theme,
+        group: raw.characterGroup || undefined,
         scenes: Number(raw.scenes || 6),
         candidates: 1,
       }),

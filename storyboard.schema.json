@@ -31,7 +31,7 @@
           "speaker": { "type": "string" },
           "characters": {
             "type": "array",
-            "maxItems": 1,
+            "maxItems": 4,
             "items": { "type": "string" }
           },
           "view": {

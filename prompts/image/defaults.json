@@ -1,6 +1,6 @@
 {
   "attributes": {
-    "art_style": "cozy animated storybook illustration, soft daylight",
+    "art_style": "cozy storybook watercolor, warm daylight",
     "palette": "warm cream, sage green, soft gold",
     "setting": "peaceful sunlit woodland meadow",
     "outfit": "ginger fox kit, forest-green hoodie up, tan pack"
@@ -9,7 +9,7 @@
     "speaker": "narrator_f",
     "view": "back",
     "narration": "Once upon a time, a cozy new adventure began along the quiet forest trail.",
-    "visual_prompt": "cozy sunlit forest path lined with soft moss and gentle morning mist",
+    "visual_prompt": "A ginger fox kit stands strictly from behind on a mossy sunlit trail, peering down the winding woodland path.\nTall misty pine trees frame warm golden morning beams with soft cream wildflowers along the grassy edges.",
     "motion": "zoom_in",
     "duration_sec": 4
   },
@@ -18,7 +18,7 @@
     "landscape": "Use comfortable 6-10s narration lines."
   },
   "castRules": {
-    "withCast": "Original recurring cast you may use (max 1 character id per scene in \"characters\"): {{castSummary}}.",
-    "empty": "Invent 1 original animated animal character wearing a cozy hoodie/poncho/cloak so it stays consistent."
+    "withCast": "Use ONLY this story-matched cast (animals: max 1 per scene; friends: 1-4 together in a scene): {{castSummary}}.",
+    "empty": "Invent 1 original storybook character or scenic element so it stays consistent."
   }
 }
