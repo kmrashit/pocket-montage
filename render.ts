@@ -114,6 +114,8 @@ interface Config {
   image: {
     model: string;
     taesd: string;
+    samplingMethod?: string;
+    scheduler?: string;
     stylePrefix: string;
     negativePrompt: string;
     width: number;
@@ -578,6 +580,8 @@ async function generateSceneImage(
     "-o",
     outPath,
   ];
+  if (cfg.image.samplingMethod) sdArgs.push("--sampling-method", cfg.image.samplingMethod);
+  if (cfg.image.scheduler) sdArgs.push("--scheduler", cfg.image.scheduler);
   if (negative) sdArgs.push("-n", negative);
   if (cfg.image.taesd) sdArgs.push("--taesd", cfg.image.taesd);
 
@@ -786,11 +790,24 @@ async function main(): Promise<void> {
         continue;
       }
 
-      // Stage 5a: Ken Burns VFX + natural color grade + padded narration
+      // Stage 5a: Ken Burns VFX + natural color grade + padded narration (skip if clip already up-to-date)
       const narrationDur = await getMediaDurationSec(wavPath);
       const duration = narrationDur
         ? Math.max(scene.duration_sec, narrationDur + cfg.video.narrationPadSec)
         : scene.duration_sec;
+
+      if (existsSync(clipPath) && !forceImages) {
+        const cachedDur = (await getMediaDurationSec(clipPath)) ?? duration;
+        clipPaths.push(clipPath);
+        chapters.push({ time: formatChapterTime(cursorSec), label: `Scene ${scene.id}` });
+        srtEntries.push(`${srtEntries.length + 1}\n${formatSrtTime(cursorSec)} --> ${formatSrtTime(cursorSec + cachedDur)}\n${scene.narration}\n`);
+        cursorSec += cachedDur;
+        state.completedScenes.push(scene.id);
+        state.progressPct = Math.round(((idx + 1) / storyboard.scenes.length) * 90);
+        writeState(paths.statePath, state);
+        continue;
+      }
+
       const frames = Math.max(1, Math.round(duration * storyboard.fps));
       const vf = buildVideoFilter(
         scene.motion,

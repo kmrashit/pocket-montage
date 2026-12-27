@@ -535,6 +535,8 @@ const server = Bun.serve({
           image: {
             model: string;
             taesd?: string;
+            samplingMethod?: string;
+            scheduler?: string;
             stylePrefix?: string;
             negativePrompt?: string;
             width: number;
@@ -595,6 +597,8 @@ const server = Bun.serve({
           "-o",
           outImg,
         ];
+        if (cfg.image.samplingMethod) args.push("--sampling-method", cfg.image.samplingMethod);
+        if (cfg.image.scheduler) args.push("--scheduler", cfg.image.scheduler);
         if (negParts.length) args.push("-n", negParts.join(", "));
         if (cfg.image.taesd) args.push("--taesd", cfg.image.taesd);
 
@@ -649,10 +653,14 @@ const server = Bun.serve({
         const dir = join(EPISODES_DIR, slug);
         const src = join(dir, "scenes", "candidates", `scene_${tag}_c${candidate}.png`);
         const dest = join(dir, "scenes", `scene_${tag}.png`);
+        const staleClip = join(dir, "scenes", `clip_${tag}.mp4`);
         if (!existsSync(src)) {
           return Response.json({ error: "Candidate image missing" }, { status: 404 });
         }
         copyFileSync(src, dest);
+        if (existsSync(staleClip)) {
+          try { Bun.file(staleClip).delete(); } catch {}
+        }
         const sbPath = join(dir, "storyboard.json");
         const sb = readJson<{ scenes?: Array<{ id: number; candidate?: number }> }>(sbPath);
         if (sb?.scenes) {

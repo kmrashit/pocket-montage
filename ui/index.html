@@ -91,11 +91,15 @@
     .scene-card { border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--bg); margin-bottom: 10px; }
     .scene-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
     .scene-body { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 12px; align-items: start; }
-    .thumb { width: 120px; aspect-ratio: 1 / 1; border-radius: 6px; border: 1px solid var(--border); object-fit: cover; background: var(--muted); display: block; }
+    .thumb { width: 120px; aspect-ratio: 1 / 1; border-radius: 6px; border: 1px solid var(--border); object-fit: cover; background: var(--muted); display: block; cursor: zoom-in; transition: border-color .12s; }
+    .thumb:hover { border-color: var(--fg); }
     .cands { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; margin-top: 10px; }
     .cand { border: 1px solid var(--border); border-radius: 6px; padding: 4px; background: var(--card); text-align: center; }
     .cand.picked { border-color: var(--ok); }
-    .cand img { width: 100%; aspect-ratio: 1/1; object-fit: cover; border-radius: 4px; display: block; margin-bottom: 4px; }
+    .cand img { width: 100%; aspect-ratio: 1/1; object-fit: cover; border-radius: 4px; display: block; margin-bottom: 4px; cursor: zoom-in; }
+    .cand img:hover { opacity: .9; }
+    #imgModal { width: min(94vw, 760px); padding: 14px; }
+    #imgModal img { width: 100%; max-height: 72vh; object-fit: contain; border-radius: 8px; background: #000; border: 1px solid var(--border); display: block; }
     pre.log { background: #050507; border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-family: var(--mono); font-size: 11.5px; color: #d4d4d8; max-height: 280px; overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 8px 0 0; }
     audio { width: 100%; height: 32px; margin-top: 8px; }
     .empty { padding: 36px 16px; text-align: center; color: var(--muted-fg); border: 1px dashed var(--border); border-radius: 8px; }
@@ -232,6 +236,23 @@
     </form>
   </dialog>
 
+  <dialog id="imgModal">
+    <div class="row" style="justify-content:space-between;margin-bottom:10px">
+      <strong id="imgModalTitle" class="mono" style="font-size:13px">Preview</strong>
+      <div class="row">
+        <button class="btn btn-sm" type="button" id="imgModalPrev">← Prev</button>
+        <button class="btn btn-sm" type="button" id="imgModalNext">Next →</button>
+        <button class="btn btn-sm" type="button" id="imgModalClose">Close</button>
+      </div>
+    </div>
+    <img id="imgModalImg" src="" alt="preview" />
+    <div class="muted" id="imgModalDesc" style="font-size:12px;margin-top:8px"></div>
+    <div class="row" style="justify-content:space-between;margin-top:10px">
+      <a class="btn btn-sm" id="imgModalDownload" href="#" download>Download PNG</a>
+      <div class="row" id="imgModalActions"></div>
+    </div>
+  </dialog>
+
   <div class="toast" id="toast"></div>
 
 <script>
@@ -243,6 +264,8 @@ let selectedDetail = null;
 let activeTab = "overview";
 let currentJob = null;
 let lastLogs = [];
+let previewList = [];
+let previewIndex = 0;
 
 function toast(msg) {
   const el = $("toast");
@@ -437,11 +460,25 @@ function renderDetail() {
     `;
   } else if (activeTab === "scenes") {
     const scenes = d.storyboard?.scenes || [];
+    previewList = [];
     body = `<div class="section">${scenes.map((s) => {
       const tag = String(s.id).padStart(2, "0");
       const img = d.sceneImages.find((f) => f === `scene_${tag}.png`);
       const wav = d.audioFiles.find((f) => f === `scene_${tag}.wav`);
       const cands = d.candidates.filter((f) => f.startsWith(`scene_${tag}_c`));
+      const mainUrl = img ? `/api/episodes/${esc(d.slug)}/file/scenes/${esc(img)}?v=${Date.now()}` : "";
+      let mainIdx = -1;
+      if (img) {
+        mainIdx = previewList.length;
+        previewList.push({
+          title: `Scene #${tag} (current)`,
+          url: `/api/episodes/${d.slug}/file/scenes/${img}?v=${Date.now()}`,
+          downloadUrl: `/api/episodes/${d.slug}/file/scenes/${img}?download=1`,
+          desc: s.visual_prompt,
+          sceneId: s.id,
+          candidate: null,
+        });
+      }
       return `
         <div class="scene-card">
           <div class="scene-head">
@@ -457,7 +494,7 @@ function renderDetail() {
             </div>
           </div>
           <div class="scene-body">
-            ${img ? `<img class="thumb" src="/api/episodes/${esc(d.slug)}/file/scenes/${esc(img)}?v=${Date.now()}" alt="scene ${tag}" />` : `<div class="thumb" style="display:grid;place-items:center;font-size:11px;color:var(--muted-fg)">No image</div>`}
+            ${img ? `<img class="thumb" data-preview="${mainIdx}" src="${mainUrl}" alt="scene ${tag}" title="Click to preview full size" />` : `<div class="thumb" style="display:grid;place-items:center;font-size:11px;color:var(--muted-fg)">No image</div>`}
             <div>
               <div style="margin-bottom:4px">${esc(s.narration)}</div>
               <div class="muted" style="font-size:11.5px">${esc(s.visual_prompt)}</div>
@@ -476,9 +513,19 @@ function renderDetail() {
                 <div class="cands">
                   ${cands.map((cf) => {
                     const num = Number((cf.match(/_c(\d+)\.png$/) || [])[1] || 0);
+                    const cIdx = previewList.length;
+                    const cUrl = `/api/episodes/${d.slug}/file/scenes/candidates/${cf}`;
+                    previewList.push({
+                      title: `Scene #${tag} · Candidate #${num}${s.candidate === num ? " (selected)" : ""}`,
+                      url: cUrl,
+                      downloadUrl: `${cUrl}?download=1`,
+                      desc: s.visual_prompt,
+                      sceneId: s.id,
+                      candidate: num,
+                    });
                     return `
                       <div class="cand ${s.candidate === num ? "picked" : ""}">
-                        <img src="/api/episodes/${esc(d.slug)}/file/scenes/candidates/${esc(cf)}" alt="${esc(cf)}" />
+                        <img data-preview="${cIdx}" src="${esc(cUrl)}" alt="${esc(cf)}" title="Click to preview full size" />
                         <button class="btn btn-sm" style="width:100%" data-scene="${s.id}" data-cand="${num}">${s.candidate === num ? "Selected" : "Use #" + num}</button>
                       </div>
                     `;
@@ -538,6 +585,7 @@ function renderDetail() {
   pane.querySelectorAll("[data-cand]").forEach((b) => b.addEventListener("click", () => pickCandidate(Number(b.dataset.scene), Number(b.dataset.cand))));
   pane.querySelectorAll("[data-regen]").forEach((b) => b.addEventListener("click", () => regenScene(Number(b.dataset.regen), false)));
   pane.querySelectorAll("[data-regen-edit]").forEach((b) => b.addEventListener("click", () => regenScene(Number(b.dataset.regenEdit), true)));
+  pane.querySelectorAll("[data-preview]").forEach((el) => el.addEventListener("click", () => openPreview(Number(el.dataset.preview))));
 }
 
 async function fetchEpisodes() {
@@ -653,6 +701,39 @@ function connectStream() {
     $("connText").textContent = "Reconnecting";
   };
 }
+
+function openPreview(idx) {
+  if (!previewList.length) return;
+  previewIndex = (idx + previewList.length) % previewList.length;
+  const item = previewList[previewIndex];
+  $("imgModalTitle").textContent = `${item.title} (${previewIndex + 1}/${previewList.length})`;
+  $("imgModalImg").src = item.url;
+  $("imgModalDesc").textContent = item.desc || "";
+  $("imgModalDownload").href = item.downloadUrl;
+  $("imgModalPrev").disabled = previewList.length <= 1;
+  $("imgModalNext").disabled = previewList.length <= 1;
+  const actions = $("imgModalActions");
+  const anyRunning = currentJob && currentJob.status === "running";
+  if (item.candidate) {
+    actions.innerHTML = `<button class="btn btn-primary btn-sm" id="modalPickBtn">Use #${item.candidate}</button>`;
+    $("modalPickBtn").onclick = async () => { await pickCandidate(item.sceneId, item.candidate); $("imgModal").close(); };
+  } else {
+    actions.innerHTML = `<button class="btn btn-sm" id="modalRegenBtn" ${anyRunning ? "disabled" : ""}>↻ Re-render</button>`;
+    $("modalRegenBtn").onclick = async () => { $("imgModal").close(); await regenScene(item.sceneId, false); };
+  }
+  const m = $("imgModal");
+  if (!m.open) m.showModal();
+}
+
+$("imgModalClose").addEventListener("click", () => $("imgModal").close());
+$("imgModalPrev").addEventListener("click", () => openPreview(previewIndex - 1));
+$("imgModalNext").addEventListener("click", () => openPreview(previewIndex + 1));
+$("imgModal").addEventListener("click", (e) => { if (e.target === $("imgModal")) $("imgModal").close(); });
+document.addEventListener("keydown", (e) => {
+  if (!$("imgModal").open) return;
+  if (e.key === "ArrowLeft") openPreview(previewIndex - 1);
+  if (e.key === "ArrowRight") openPreview(previewIndex + 1);
+});
 
 $("searchInput").addEventListener("input", renderList);
 $("btnRefresh").addEventListener("click", () => { fetchEpisodes(); toast("Refreshed"); });

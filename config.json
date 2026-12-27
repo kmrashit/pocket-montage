@@ -63,14 +63,16 @@
     }
   },
   "image": {
-    "model": "./models/img/sdxs-512-tinySDdistilled_Q8_0.gguf",
-    "taesd": "./models/img/taesd.safetensors",
-    "stylePrefix": "warm cozy animated storybook film still, natural soft golden daylight, soft muted earthy colors, cinematic shallow depth of field",
-    "negativePrompt": "front face, weird eyes, asymmetrical eyes, creepy stare, scary, horror, gore, neon, oversaturated, text, watermark, signature, blurry, extra limbs, two animals",
+    "model": "./models/img/DreamShaper8_LCM_q8_0.gguf",
+    "taesd": "",
+    "samplingMethod": "lcm",
+    "scheduler": "lcm",
+    "stylePrefix": "warm charming animated children's storybook illustration, soft natural daylight, muted cozy colors, clean sharp details, gentle friendly atmosphere",
+    "negativePrompt": "weird eyes, asymmetrical eyes, mismatched pupils, cross-eyed, scary stare, creepy, uncanny valley, deformed face, ugly, scary, horror, gore, neon, oversaturated, text, watermark, signature, blurry, extra limbs, human toddler, two animals",
     "width": 512,
     "height": 512,
-    "steps": 1,
-    "cfgScale": 1,
+    "steps": 6,
+    "cfgScale": 1.8,
     "threads": 4,
     "seedBase": 42,
     "candidates": 2
