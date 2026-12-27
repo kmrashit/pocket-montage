@@ -515,6 +515,29 @@ function renderDetail() {
         </div>
       ` : `<div class="empty section">No rendered video yet. Click <strong>Build Full Video</strong> to generate.</div>`}
 
+      <div class="section">
+        <div class="row" style="justify-content:space-between;margin-bottom:6px">
+          <span class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em">Visual Lock Attributes (shared across all scenes)</span>
+        </div>
+        <div class="row" style="margin-bottom:6px">
+          ${d.storyboard?.attributes?.outfit ? `<span class="badge done">outfit: ${esc(d.storyboard.attributes.outfit)}</span>` : ""}
+          ${d.storyboard?.attributes?.art_style ? `<span class="badge">style: ${esc(d.storyboard.attributes.art_style)}</span>` : ""}
+          ${d.storyboard?.attributes?.palette ? `<span class="badge">palette: ${esc(d.storyboard.attributes.palette)}</span>` : ""}
+          ${d.storyboard?.attributes?.setting ? `<span class="badge">setting: ${esc(d.storyboard.attributes.setting)}</span>` : ""}
+          ${!d.storyboard?.attributes ? `<span class="muted" style="font-size:12px">Not set yet — edit below to lock outfit &amp; colors across every scene.</span>` : ""}
+        </div>
+        <details>
+          <summary class="muted" style="font-size:11px;cursor:pointer">Edit visual lock attributes</summary>
+          <form id="attrForm" style="margin-top:8px;display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;background:var(--muted);padding:10px;border-radius:8px;border:1px solid var(--border)">
+            <div class="field"><label>Outfit / Character Lock</label><input class="input" name="outfit" value="${esc(d.storyboard?.attributes?.outfit || "")}" placeholder="ginger fox kit, green hoodie up, tan pack" /></div>
+            <div class="field"><label>Art Style</label><input class="input" name="art_style" value="${esc(d.storyboard?.attributes?.art_style || "")}" placeholder="cozy storybook watercolor, soft light" /></div>
+            <div class="field"><label>Palette (3 colors)</label><input class="input" name="palette" value="${esc(d.storyboard?.attributes?.palette || "")}" placeholder="warm cream, sage green, soft gold" /></div>
+            <div class="field"><label>Setting (scenic shots)</label><input class="input" name="setting" value="${esc(d.storyboard?.attributes?.setting || "")}" placeholder="quiet autumn meadow, old oaks" /></div>
+            <div class="row" style="grid-column:1 / -1;justify-content:flex-end"><button class="btn btn-primary btn-sm" type="submit">Save Attributes</button></div>
+          </form>
+        </details>
+      </div>
+
       ${d.cast && d.cast.length ? `
         <div class="section">
           <div class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;margin-bottom:6px">Cast (${d.cast.length})</div>
@@ -685,6 +708,8 @@ function renderDetail() {
   if (delBtn) delBtn.addEventListener("click", deleteStory);
   const clearBtn = $("btnClearLog");
   if (clearBtn) clearBtn.addEventListener("click", () => { lastLogs = []; $("liveLog").textContent = "(cleared)"; });
+  const attrForm = $("attrForm");
+  if (attrForm) attrForm.addEventListener("submit", saveAttributes);
   pane.querySelectorAll("[data-cand]").forEach((b) => b.addEventListener("click", () => pickCandidate(Number(b.dataset.scene), Number(b.dataset.cand))));
   pane.querySelectorAll("[data-regen]").forEach((b) => b.addEventListener("click", () => regenScene(Number(b.dataset.regen), false)));
   pane.querySelectorAll("[data-regen-edit]").forEach((b) => b.addEventListener("click", () => regenScene(Number(b.dataset.regenEdit), true)));
@@ -757,6 +782,22 @@ async function exportStory() {
   const res = await fetch(`/api/stories/${encodeURIComponent(selectedSlug)}/export`, { method: "POST" });
   const data = await res.json();
   toast(res.ok ? `Exported to Android Movies` : (data.error || "Export failed"));
+}
+
+async function saveAttributes(e) {
+  e.preventDefault();
+  if (!selectedSlug) return;
+  const fd = new FormData(e.target);
+  const payload = Object.fromEntries(fd.entries());
+  const res = await fetch(`/api/stories/${encodeURIComponent(selectedSlug)}/attributes`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!res.ok) { toast(data.error || "Save failed"); return; }
+  toast("Saved visual lock attributes");
+  await selectStory(selectedSlug, true);
 }
 
 async function deleteStory() {

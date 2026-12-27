@@ -13,10 +13,10 @@ const SLUG_RE = /^[a-z0-9][a-z0-9-_]*$/;
 type CameraView = "back" | "top" | "side_hoodie" | "over_shoulder" | "scenic";
 
 const FACE_HIDDEN_VIEWS: Record<Exclude<CameraView, "scenic">, string> = {
-  back: "rear back view seen from behind, facing away into the distance, oversized hood pulled up covering back of head",
-  top: "top-down overhead bird's-eye view looking straight down from directly above, rounded hood and shoulders seen from above",
-  side_hoodie: "distant side profile view wearing an oversized raised hoodie covering the head, chin tucked away toward the scenery",
-  over_shoulder: "over-the-shoulder rear three-quarter view looking past the raised hoodie toward the glowing landscape ahead",
+  back: "rear back view from behind, hood up",
+  top: "top-down overhead view, rounded hood from above",
+  side_hoodie: "side profile silhouette, oversized raised hood",
+  over_shoulder: "over-the-shoulder rear view, raised hood",
 };
 
 const AUTO_VIEW_CYCLE: Array<Exclude<CameraView, "scenic">> = ["back", "side_hoodie", "top", "over_shoulder"];
@@ -580,6 +580,12 @@ function createStoryScaffold(opts: {
         resolution: opts.resolution,
         fps: opts.fps,
         theme: opts.theme,
+        attributes: {
+          art_style: "cozy animated storybook illustration, soft daylight",
+          palette: "warm cream, sage green, soft gold",
+          setting: "peaceful sunlit woodland meadow",
+          outfit: chosenChar?.visual_lock ?? "ginger fox kit, forest-green hoodie up, tan pack",
+        },
         scenes: [
           {
             id: 1,
@@ -903,6 +909,27 @@ const server = Bun.serve({
         return Response.json({ ok: true, pid });
       }
 
+      if (req.method === "PUT" && sub === "attributes") {
+        const body = (await req.json().catch(() => ({}))) as {
+          art_style?: string;
+          palette?: string;
+          setting?: string;
+          outfit?: string;
+        };
+        const sbPath = join(STORIES_DIR, slug, "storyboard.json");
+        const sb = readJson<Record<string, unknown>>(sbPath);
+        if (!sb) return Response.json({ error: "storyboard.json missing" }, { status: 404 });
+        const clean = (v?: string) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+        const attrs: Record<string, string> = {};
+        if (clean(body.art_style)) attrs.art_style = clean(body.art_style)!;
+        if (clean(body.palette)) attrs.palette = clean(body.palette)!;
+        if (clean(body.setting)) attrs.setting = clean(body.setting)!;
+        if (clean(body.outfit)) attrs.outfit = clean(body.outfit)!;
+        sb.attributes = attrs;
+        writeFileSync(sbPath, JSON.stringify(sb, null, 2) + "\n");
+        return Response.json({ ok: true, attributes: attrs });
+      }
+
       if (req.method === "POST" && sub === "regen-scene") {
         if (activeJob?.status === "running") {
           return Response.json({ error: `Already running ${activeJob.slug}` }, { status: 409 });
@@ -921,6 +948,12 @@ const server = Bun.serve({
         const sbPath = join(dir, "storyboard.json");
         const sb = readJson<{
           resolution?: string;
+          attributes?: {
+            art_style?: string;
+            palette?: string;
+            setting?: string;
+            outfit?: string;
+          };
           scenes?: Array<{
             id: number;
             motion?: string;
@@ -973,8 +1006,10 @@ const server = Bun.serve({
         const primary = primaryKey ? castMap[primaryKey] : undefined;
         const hasChar = Boolean(primaryKey && scene.view !== "scenic");
 
+        const attrs = sb.attributes;
         const promptParts: string[] = [];
-        if (cfg.image.stylePrefix?.trim()) promptParts.push(cfg.image.stylePrefix.trim());
+        const artStyle = attrs?.art_style?.trim() || cfg.image.stylePrefix?.trim();
+        if (artStyle) promptParts.push(artStyle);
         const negParts: string[] = [];
         if (cfg.image.negativePrompt?.trim()) negParts.push(cfg.image.negativePrompt.trim());
 
@@ -984,11 +1019,17 @@ const server = Bun.serve({
               ? scene.view
               : AUTO_VIEW_CYCLE[(Math.max(1, scene.id) - 1) % AUTO_VIEW_CYCLE.length]!;
           promptParts.push(FACE_HIDDEN_VIEWS[viewKey]);
-          if (primary?.visual_lock?.trim()) promptParts.push(primary.visual_lock.trim());
+          if (attrs?.outfit?.trim()) {
+            promptParts.push(attrs.outfit.trim());
+          } else if (primary?.visual_lock?.trim()) {
+            promptParts.push(primary.visual_lock.trim());
+          }
           if (primary?.negative_prompt?.trim()) negParts.push(primary.negative_prompt.trim());
           negParts.push(FACE_HIDDEN_NEG);
         }
-        promptParts.push(scene.visual_prompt);
+        promptParts.push(scene.visual_prompt.trim());
+        if (attrs?.palette?.trim()) promptParts.push(attrs.palette.trim());
+        if (attrs?.setting?.trim() && scene.view === "scenic") promptParts.push(attrs.setting.trim());
 
         const dedupNeg = Array.from(new Set(negParts.flatMap((n) => n.split(",").map((s) => s.trim()).filter(Boolean)))).join(", ");
         const tag = String(sceneId).padStart(2, "0");

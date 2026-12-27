@@ -5,10 +5,10 @@ type Motion = "zoom_in" | "zoom_out" | "pan_left" | "pan_right";
 type CameraView = "back" | "top" | "side_hoodie" | "over_shoulder" | "scenic";
 
 const FACE_HIDDEN_VIEWS: Record<Exclude<CameraView, "scenic">, string> = {
-  back: "rear back view seen from behind, facing away into the distance, oversized hood pulled up covering back of head",
-  top: "top-down overhead bird's-eye view looking straight down from directly above, rounded hood and shoulders seen from above",
-  side_hoodie: "distant side profile view wearing an oversized raised hoodie covering the head, chin tucked away toward the scenery",
-  over_shoulder: "over-the-shoulder rear three-quarter view looking past the raised hoodie toward the glowing landscape ahead",
+  back: "rear back view from behind, hood up",
+  top: "top-down overhead view, rounded hood from above",
+  side_hoodie: "side profile silhouette, oversized raised hood",
+  over_shoulder: "over-the-shoulder rear view, raised hood",
 };
 
 const AUTO_VIEW_CYCLE: Array<Exclude<CameraView, "scenic">> = ["back", "side_hoodie", "top", "over_shoulder"];
@@ -62,12 +62,20 @@ interface Scene {
   duration_sec: number;
 }
 
+interface StoryAttributes {
+  art_style?: string;
+  palette?: string;
+  setting?: string;
+  outfit?: string;
+}
+
 interface Storyboard {
   title: string;
   resolution: string;
   fps: number;
   theme?: string;
   bgm?: string;
+  attributes?: StoryAttributes;
   scenes: Scene[];
 }
 
@@ -378,9 +386,11 @@ function buildImagePrompt(
   cfg: Config,
   scene: Scene,
   cast: Record<string, CastMember>,
+  attributes?: StoryAttributes,
 ): { prompt: string; negative: string; seedBase: number } {
   const parts: string[] = [];
-  if (cfg.image.stylePrefix.trim()) parts.push(cfg.image.stylePrefix.trim());
+  const artStyle = attributes?.art_style?.trim() || cfg.image.stylePrefix.trim();
+  if (artStyle) parts.push(artStyle);
 
   const negParts: string[] = [];
   if (cfg.image.negativePrompt.trim()) negParts.push(cfg.image.negativePrompt.trim());
@@ -395,15 +405,23 @@ function buildImagePrompt(
         ? scene.view
         : AUTO_VIEW_CYCLE[(Math.max(1, scene.id) - 1) % AUTO_VIEW_CYCLE.length]!;
     parts.push(FACE_HIDDEN_VIEWS[viewKey]);
-    if (primary?.visual_lock) parts.push(primary.visual_lock);
+    // Keep outfit minimal & identical across every character scene (fits SD1.x 77-token CLIP window)
+    if (attributes?.outfit?.trim()) {
+      parts.push(attributes.outfit.trim());
+    } else if (primary?.visual_lock?.trim()) {
+      parts.push(primary.visual_lock.trim());
+    }
     if (primary?.negative_prompt) negParts.push(primary.negative_prompt);
     negParts.push(FACE_HIDDEN_NEG);
     if (typeof primary?.seed_base === "number") seedBase = primary.seed_base + scene.id * 10;
   }
 
-  parts.push(scene.visual_prompt);
+  parts.push(scene.visual_prompt.trim());
+  if (attributes?.palette?.trim()) parts.push(attributes.palette.trim());
+  if (attributes?.setting?.trim() && scene.view === "scenic") parts.push(attributes.setting.trim());
+
   return {
-    prompt: parts.join(", "),
+    prompt: parts.filter(Boolean).join(", "),
     negative: Array.from(new Set(negParts.flatMap((n) => n.split(",").map((s) => s.trim()).filter(Boolean)))).join(", "),
     seedBase: scene.seed ?? seedBase,
   };
@@ -545,11 +563,12 @@ async function generateStoryboard(
   const fullPrompt = [
     `Return ONLY valid JSON matching the provided schema for a ${resolution} 30fps original animated animal kids story video storyboard.`,
     `Theme: ${theme}. Create ${targetScenes} clear scenes with a wholesome story arc (hook, gentle problem, playful tries, warm moral ending).`,
+    'ALWAYS fill the top-level "attributes" object with SHORT, minimal phrases (3-7 words each) that lock consistency across ALL scenes: "art_style" (e.g. cozy storybook watercolor, soft daylight), "palette" (3 colors max), "setting" (main world), and "outfit" (EXACT single animal species + hoodie/cloak/bag colors, e.g. ginger fox kit, forest-green hoodie, tan pack).',
     castSummary
       ? `Original recurring cast you may use (max 1 character id per scene in "characters"): ${castSummary}.`
       : "Invent 1 original animated animal character wearing a cozy hoodie/poncho/cloak so it stays consistent.",
-    'Visual framing rule: For EVERY character scene, set "view" to one of "back", "top", "side_hoodie", or "over_shoulder" so the character is seen from behind, overhead, or distant hooded side profile with face details hidden. Use "scenic" for environment-only shots.',
-    "In visual_prompt describe ONLY concrete positive scenery, pose, lighting, and hoodie/cloak details (never write words like 'no face', 'eyes', or 'front view').",
+    'Visual framing rule: For EVERY character scene, set "view" to "back", "top", "side_hoodie", or "over_shoulder" so face details stay hidden. Use "scenic" (no characters) for environment-only shots.',
+    "Keep each scene visual_prompt SHORT (8-15 words) describing ONLY action/location/lighting. Do NOT repeat or change clothing colors inside scene visual_prompt — attributes.outfit handles that globally.",
     `Story idea: ${storyPrompt}`,
   ].join("\n\n");
 
@@ -797,7 +816,7 @@ async function main(): Promise<void> {
 
       // Stage 3: Keyframes (single or multiple seeded candidates)
       if (existsSync(cfg.bins.sd) && existsSync(cfg.image.model)) {
-        const { prompt: styledPrompt, negative, seedBase } = buildImagePrompt(cfg, scene, cast);
+        const { prompt: styledPrompt, negative, seedBase } = buildImagePrompt(cfg, scene, cast, storyboard.attributes);
         const { width: imgW, height: imgH } = resolveSceneImageSize(cfg, storyboard.resolution, scene.motion);
 
         if (candidateCount > 1 || candidatesOnly) {

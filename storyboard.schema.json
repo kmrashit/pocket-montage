@@ -9,6 +9,16 @@
     "fps": { "type": "integer", "minimum": 15, "maximum": 60 },
     "theme": { "type": "string" },
     "bgm": { "type": "string" },
+    "attributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "art_style": { "type": "string" },
+        "palette": { "type": "string" },
+        "setting": { "type": "string" },
+        "outfit": { "type": "string" }
+      }
+    },
     "scenes": {
       "type": "array",
       "minItems": 1,
