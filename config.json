@@ -59,11 +59,11 @@
     "saturation": 0.85,
     "contrast": 1.04,
     "brightness": 0.0,
-    "bgmVolume": 0.42,
-    "sfxVolume": 0.55,
+    "bgmVolume": 0.2,
+    "sfxVolume": 0.42,
     "bgmFadeSec": 0.8,
     "sceneFadeSec": 0.25,
-    "narrationPadSec": 0.35,
+    "narrationPadSec": 0.45,
     "loudnorm": true,
     "burnCaptions": false,
     "generateMetadata": true
@@ -71,55 +71,55 @@
   "themes": {
     "forest": {
       "bgm": "./assets/bgm/forest.mp3",
-      "bgmVolume": 0.42,
+      "bgmVolume": 0.2,
       "saturation": 0.84,
       "contrast": 1.04
     },
     "peaceful": {
       "bgm": "./assets/bgm/peaceful.mp3",
-      "bgmVolume": 0.4,
+      "bgmVolume": 0.18,
       "saturation": 0.85,
       "contrast": 1.03
     },
     "adventure": {
       "bgm": "./assets/bgm/adventure.mp3",
-      "bgmVolume": 0.36,
+      "bgmVolume": 0.17,
       "saturation": 0.88,
       "contrast": 1.05
     },
     "christmas": {
       "bgm": "./assets/bgm/christmas.wav",
-      "bgmVolume": 0.5,
+      "bgmVolume": 0.22,
       "saturation": 0.88,
       "contrast": 1.06
     },
     "halloween": {
       "bgm": "./assets/bgm/halloween.mp3",
-      "bgmVolume": 0.45,
+      "bgmVolume": 0.22,
       "saturation": 0.72,
       "contrast": 1.1
     },
     "mystery": {
       "bgm": "./assets/bgm/mystery.mp3",
-      "bgmVolume": 0.42,
+      "bgmVolume": 0.2,
       "saturation": 0.76,
       "contrast": 1.08
     },
     "bedtime": {
       "bgm": "./assets/bgm/bedtime.mp3",
-      "bgmVolume": 0.32,
+      "bgmVolume": 0.15,
       "saturation": 0.78,
       "contrast": 1.02
     },
     "motivation": {
       "bgm": "./assets/bgm/motivation.mp3",
-      "bgmVolume": 0.4,
+      "bgmVolume": 0.19,
       "saturation": 0.82,
       "contrast": 1.07
     },
     "epic": {
       "bgm": "./assets/bgm/epic.mp3",
-      "bgmVolume": 0.36,
+      "bgmVolume": 0.18,
       "saturation": 0.86,
       "contrast": 1.08
     }

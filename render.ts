@@ -941,7 +941,7 @@ async function main(): Promise<void> {
           "-i",
           bgmPath!,
           "-filter_complex",
-          `[0:a]asplit=2[sc][vox];[1:a]atrim=0:${totalDur.toFixed(3)},asetpts=PTS-STARTPTS,volume=${bgmVolume}${fadeChain}[bgm];[bgm][sc]sidechaincompress=threshold=0.06:ratio=3:attack=50:release=350[ducked];[vox][ducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0${normChain}[aout]`,
+          `[0:a]asplit=2[sc][vox];[1:a]atrim=0:${totalDur.toFixed(3)},asetpts=PTS-STARTPTS,volume=${bgmVolume}${fadeChain}[bgm];[bgm][sc]sidechaincompress=threshold=0.05:ratio=4:attack=40:release=380[ducked];[vox][ducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0${normChain}[aout]`,
           "-map",
           "0:v",
           "-map",
