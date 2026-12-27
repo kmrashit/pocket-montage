@@ -12,6 +12,12 @@ out/*
 # Dependencies
 node_modules/
 
+# Local media loops (drop royalty-free tracks here; keep repo lean)
+assets/bgm/*.wav
+assets/bgm/*.mp3
+assets/sfx/*.wav
+assets/sfx/*.mp3
+
 # Local private use-case plans & notes
 local/
 

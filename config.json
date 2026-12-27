@@ -3,6 +3,7 @@
     "storyboard": "./work/storyboard.json",
     "storyboardSchema": "./storyboard.schema.json",
     "scenesDir": "./work/scenes",
+    "candidatesDir": "./work/scenes/candidates",
     "audioDir": "./work/audio",
     "outDir": "./out"
   },
@@ -22,23 +23,72 @@
     "reasoning": "off"
   },
   "tts": {
-    "model": "./models/tts/en_US-lessac-medium.onnx"
+    "defaultVoice": "narrator",
+    "voices": {
+      "narrator": {
+        "model": "./models/tts/en_US-lessac-medium.onnx",
+        "lengthScale": 1.06
+      },
+      "pip": {
+        "model": "./models/tts/en_US-amy-medium.onnx",
+        "lengthScale": 0.98
+      },
+      "buddy": {
+        "model": "./models/tts/en_US-ryan-medium.onnx",
+        "lengthScale": 1.02
+      }
+    }
   },
   "image": {
     "model": "./models/img/sdxs-512-tinySDdistilled_Q8_0.gguf",
     "taesd": "./models/img/taesd.safetensors",
+    "stylePrefix": "cozy 3D animated storybook film still, natural soft daylight, realistic fur and fabric texture, muted earthy colors, cinematic shallow depth of field",
+    "negativePrompt": "neon, oversaturated, harsh colors, scary, gore, dark horror, text, watermark, signature, blurry, deformed, extra limbs",
     "width": 512,
     "height": 512,
     "steps": 1,
     "cfgScale": 1,
-    "threads": 4
+    "threads": 4,
+    "seedBase": 42,
+    "candidates": 1
   },
   "video": {
     "preset": "veryfast",
     "crf": 23,
     "zoomPreScale": 1.25,
-    "bgmVolume": 0.22,
-    "narrationPadSec": 0.35
+    "saturation": 0.85,
+    "contrast": 1.04,
+    "brightness": 0.0,
+    "bgmVolume": 0.24,
+    "bgmFadeSec": 0.8,
+    "narrationPadSec": 0.35,
+    "loudnorm": true
+  },
+  "themes": {
+    "forest": {
+      "bgm": "./assets/bgm/forest.wav",
+      "bgmVolume": 0.24,
+      "saturation": 0.84,
+      "contrast": 1.04
+    },
+    "christmas": {
+      "bgm": "./assets/bgm/christmas.wav",
+      "bgmVolume": 0.22,
+      "saturation": 0.88,
+      "contrast": 1.06
+    },
+    "halloween": {
+      "bgm": "./assets/bgm/halloween.wav",
+      "bgmVolume": 0.26,
+      "saturation": 0.72,
+      "contrast": 1.1
+    },
+    "bedtime": {
+      "bgm": "./assets/bgm/forest.wav",
+      "bgmVolume": 0.16,
+      "saturation": 0.78,
+      "contrast": 1.02
+    }
   },
   "runtime": {
     "warnAvailRamMB": 2200

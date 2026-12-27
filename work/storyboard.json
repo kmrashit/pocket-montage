@@ -1,24 +1,32 @@
 {
-  "title": "short-story-01",
+  "title": "Pip's Star-Berry Adventure",
   "resolution": "1080x1920",
   "fps": 30,
-  "bgm": "assets/bgm/ambient_dark.wav",
+  "theme": "forest",
   "scenes": [
     {
       "id": 1,
-      "narration": "Every city sleeps differently once the power grid drops.",
-      "visual_prompt": "cinematic neon rainy street, moody lighting, vertical 9:16, sharp focus",
-      "sfx": "assets/sfx/rain_rumble.wav",
+      "speaker": "narrator",
+      "narration": "Pip is excited and wants to reach the highest star-berry.",
+      "visual_prompt": "a cheerful small blue fox cub wearing a bright yellow scarf looking up at a glowing golden star-berry high in a sunny friendly forest tree",
       "motion": "zoom_in",
-      "duration_sec": 4.5
+      "duration_sec": 4.0
     },
     {
       "id": 2,
-      "narration": "Only the rooftop antennas keep humming through the static.",
-      "visual_prompt": "misty cyberpunk rooftop silhouette, distant fog, moody blue lighting, vertical 9:16",
-      "sfx": "assets/sfx/rain_rumble.wav",
+      "speaker": "buddy",
+      "narration": "Hey Pip! I brought my basket to help you catch it!",
+      "visual_prompt": "a cute friendly brown forest bunny holding a small woven basket under a sunlit forest tree",
+      "motion": "pan_left",
+      "duration_sec": 3.5
+    },
+    {
+      "id": 3,
+      "speaker": "pip",
+      "narration": "Together, one tiny step up and we reached the glowing berry!",
+      "visual_prompt": "a cheerful small blue fox cub wearing a bright yellow scarf happily reaching up to pick a glowing golden star-berry from a tree branch",
       "motion": "zoom_out",
-      "duration_sec": 4.0
+      "duration_sec": 5.0
     }
   ]
 }
