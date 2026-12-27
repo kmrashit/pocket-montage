@@ -564,10 +564,13 @@ function renderDetail() {
           <span>${fmtBytes(d.totalBytes)}</span>
         </div>
       </div>
-      <div class="tabs">
-        <button class="tab ${activeTab === "overview" ? "active" : ""}" data-tab="overview">Overview</button>
-        <button class="tab ${activeTab === "scenes" ? "active" : ""}" data-tab="scenes">Scenes</button>
-        <button class="tab ${activeTab === "logs" ? "active" : ""}" data-tab="logs">Logs</button>
+      <div class="row">
+        <div class="tabs">
+          <button class="tab ${activeTab === "overview" ? "active" : ""}" data-tab="overview">Overview</button>
+          <button class="tab ${activeTab === "scenes" ? "active" : ""}" data-tab="scenes">Scenes</button>
+          <button class="tab ${activeTab === "logs" ? "active" : ""}" data-tab="logs">Logs</button>
+        </div>
+        <button class="btn btn-danger btn-sm" id="btnDeleteEp" ${isThisRunning ? "disabled" : ""} title="Delete episode">Delete</button>
       </div>
     </div>
     ${body}
@@ -580,6 +583,8 @@ function renderDetail() {
   if (mergeBtn) mergeBtn.addEventListener("click", () => startRender(true));
   const expBtn = $("btnExport");
   if (expBtn) expBtn.addEventListener("click", exportEpisode);
+  const delBtn = $("btnDeleteEp");
+  if (delBtn) delBtn.addEventListener("click", deleteEpisode);
   const clearBtn = $("btnClearLog");
   if (clearBtn) clearBtn.addEventListener("click", () => { lastLogs = []; $("liveLog").textContent = "(cleared)"; });
   pane.querySelectorAll("[data-cand]").forEach((b) => b.addEventListener("click", () => pickCandidate(Number(b.dataset.scene), Number(b.dataset.cand))));
@@ -644,6 +649,20 @@ async function exportEpisode() {
   const res = await fetch(`/api/episodes/${encodeURIComponent(selectedSlug)}/export`, { method: "POST" });
   const data = await res.json();
   toast(res.ok ? `Exported to Android Movies` : (data.error || "Export failed"));
+}
+
+async function deleteEpisode() {
+  if (!selectedSlug) return;
+  const label = selectedDetail?.storyboard?.title || selectedSlug;
+  if (!confirm(`Delete "${label}" (${selectedSlug}) and all its scenes, audio, and videos? This cannot be undone.`)) return;
+  const res = await fetch(`/api/episodes/${encodeURIComponent(selectedSlug)}`, { method: "DELETE" });
+  const data = await res.json();
+  if (!res.ok) { toast(data.error || "Delete failed"); return; }
+  toast(`Deleted ${selectedSlug}`);
+  selectedSlug = null;
+  selectedDetail = null;
+  await fetchEpisodes();
+  if (!selectedSlug) renderDetail();
 }
 
 async function pickCandidate(sceneId, candidate) {

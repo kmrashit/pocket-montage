@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
 import { basename, extname, join, resolve } from "path";
 
 const PORT = Number(process.env.PM_PORT ?? 3456);
@@ -443,6 +443,20 @@ const server = Bun.serve({
 
       if (req.method === "GET" && sub === "") {
         return Response.json(detailEpisode(slug));
+      }
+
+      if (req.method === "DELETE" && sub === "") {
+        if (activeJob?.status === "running" && activeJob.slug === slug) {
+          return Response.json({ error: "Cannot delete while this episode is rendering" }, { status: 409 });
+        }
+        const dir = resolve(EPISODES_DIR, slug);
+        if (!dir.startsWith(resolve(EPISODES_DIR) + "/")) {
+          return Response.json({ error: "Invalid episode path" }, { status: 400 });
+        }
+        rmSync(dir, { recursive: true, force: true });
+        episodeLogs.delete(slug);
+        if (activeJob?.slug === slug) activeJob = null;
+        return Response.json({ ok: true, deleted: slug });
       }
 
       if ((req.method === "GET" || req.method === "HEAD") && sub.startsWith("file/")) {
