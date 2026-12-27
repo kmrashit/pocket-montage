@@ -90,6 +90,8 @@ interface RenderState {
   completedScenes: number[];
   totalScenes: number;
   progressPct: number;
+  elapsedSec?: number;
+  etaSec?: number;
   message: string;
   outputFile?: string;
   startedAt: string;
@@ -714,6 +716,33 @@ async function main(): Promise<void> {
 
   clearPauseFlag(paths.pausePath);
 
+  let prevElapsedSec = 0;
+  let runStartMs = Date.now();
+  if (paths.statePath && existsSync(paths.statePath)) {
+    try {
+      const prev = JSON.parse(readFileSync(paths.statePath, "utf-8")) as Partial<RenderState>;
+      const isResume = !Bun.argv.includes("--regen-images") && !getFlagValue("--prompt");
+      if (isResume && (prev.status === "paused" || prev.status === "running")) {
+        if (typeof prev.elapsedSec === "number" && prev.elapsedSec > 0) {
+          prevElapsedSec = prev.elapsedSec;
+        } else if (prev.startedAt && prev.updatedAt) {
+          const span = (Date.parse(prev.updatedAt) - Date.parse(prev.startedAt)) / 1000;
+          if (Number.isFinite(span) && span > 0) prevElapsedSec = span;
+        }
+      }
+    } catch {
+      // Ignore corrupt state.json
+    }
+  }
+
+  const updateElapsed = () => {
+    state.elapsedSec = Math.max(0, Math.round(prevElapsedSec + (Date.now() - runStartMs) / 1000));
+  };
+  const writeTrackedState = () => {
+    updateElapsed();
+    writeState(paths.statePath, state);
+  };
+
   const nowIso = new Date().toISOString();
   const state: RenderState = {
     status: "running",
@@ -723,6 +752,7 @@ async function main(): Promise<void> {
     completedScenes: [],
     totalScenes: 0,
     progressPct: 0,
+    elapsedSec: Math.round(prevElapsedSec),
     message: "Starting pipeline...",
     startedAt: nowIso,
     updatedAt: nowIso,
@@ -883,6 +913,15 @@ async function main(): Promise<void> {
 
         const totalImgJobs = Math.max(1, totalScenes * (candidateCount > 1 || candidatesOnly ? candidateCount : 1));
         let doneImgJobs = 0;
+        let sessionImgDone = 0;
+        let sessionImgSec = 0;
+        const EST_SEC_PER_IMG = 425;
+        const setImgEta = () => {
+          const remImgs = Math.max(0, totalImgJobs - doneImgJobs);
+          const avg = sessionImgDone > 0 ? sessionImgSec / sessionImgDone : EST_SEC_PER_IMG;
+          state.etaSec = Math.round(remImgs * avg + (candidatesOnly ? 0 : totalScenes * 6 + 15));
+          updateElapsed();
+        };
 
         for (let idx = 0; idx < totalScenes; idx++) {
           const scene = storyboard.scenes[idx]!;
@@ -907,11 +946,16 @@ async function main(): Promise<void> {
                 }
                 state.stage = "img";
                 state.progressPct = 10 + Math.round((doneImgJobs / totalImgJobs) * 65);
+                setImgEta();
                 state.message = `Rendering scene ${tag} candidate ${c}/${candidateCount} (${imgW}x${imgH})...`;
                 writeState(paths.statePath, state);
                 console.log(`\n[IMG] Rendering scene ${tag} candidate ${c}/${candidateCount} (${imgW}x${imgH}, ${scene.motion}, seed=${seedBase + c - 1})...`);
+                const imgT0 = Date.now();
                 await generateSceneImage(cfg, styledPrompt, negative, seedBase + c - 1, imgW, imgH, candPath);
+                sessionImgSec += (Date.now() - imgT0) / 1000;
+                sessionImgDone++;
                 doneImgJobs++;
+                setImgEta();
                 if (isPauseRequested(paths.pausePath)) {
                   pauseAndExit(
                     paths,
@@ -952,11 +996,16 @@ async function main(): Promise<void> {
             }
             state.stage = "img";
             state.progressPct = 10 + Math.round((doneImgJobs / totalImgJobs) * 65);
+            setImgEta();
             state.message = `Rendering keyframe for scene ${tag} (${idx + 1}/${totalScenes}, ${imgW}x${imgH})...`;
             writeState(paths.statePath, state);
             console.log(`\n[IMG] Rendering scene ${tag} (${imgW}x${imgH}, ${scene.motion}, seed=${seedBase})...`);
+            const imgT0 = Date.now();
             await generateSceneImage(cfg, styledPrompt, negative, seedBase, imgW, imgH, imgPath);
+            sessionImgSec += (Date.now() - imgT0) / 1000;
+            sessionImgDone++;
             doneImgJobs++;
+            setImgEta();
             if (isPauseRequested(paths.pausePath)) {
               state.completedScenes.push(scene.id);
               state.progressPct = 10 + Math.round((doneImgJobs / totalImgJobs) * 65);
@@ -1327,9 +1376,10 @@ async function main(): Promise<void> {
     state.status = "done";
     state.stage = "done";
     state.progressPct = 100;
+    state.etaSec = 0;
     state.outputFile = finalName;
     state.message = `Done -> ${finalPath}`;
-    writeState(paths.statePath, state);
+    writeTrackedState();
     console.log(`Done -> ${finalPath}`);
 
     if (paths.root) {

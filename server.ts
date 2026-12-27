@@ -306,11 +306,23 @@ function summarizeStory(slug: string) {
   const sb = readJson<{ title?: string; resolution?: string; theme?: string; fps?: number; scenes?: unknown[] }>(
     join(dir, "storyboard.json"),
   );
-  const st = readJson<{ status?: string; progressPct?: number; stage?: string; message?: string }>(
-    join(dir, "state.json"),
-  );
+  const st = readJson<{
+    status?: string;
+    progressPct?: number;
+    stage?: string;
+    message?: string;
+    startedAt?: string;
+    updatedAt?: string;
+    elapsedSec?: number;
+    etaSec?: number;
+  }>(join(dir, "state.json"));
   const outputs = listFiles(join(dir, "out"), [".mp4"]);
   const hasVideo = outputs.length > 0;
+  const sceneCount = Array.isArray(sb?.scenes) ? sb!.scenes.length : 0;
+  const doneImages = listFiles(join(dir, "scenes"), [".png", ".jpg", ".webp"]).filter((f) => /^scene_\d+\./.test(f)).length;
+  const doneAudio = listFiles(join(dir, "audio"), [".wav", ".mp3"]).filter((f) => /^scene_\d+\./.test(f)).length;
+  const doneClips = listFiles(join(dir, "scenes"), [".mp4"]).filter((f) => /^clip_\d+\./.test(f)).length;
+
   let status = st?.status ?? (hasVideo ? "done" : "draft");
   let stage = st?.stage ?? (hasVideo ? "done" : "draft");
   let progressPct = typeof st?.progressPct === "number" ? st.progressPct : hasVideo ? 100 : 0;
@@ -320,7 +332,29 @@ function summarizeStory(slug: string) {
     stage = activeJob.stage;
     progressPct = activeJob.progressPct;
   } else if (status === "running") {
-    status = "idle";
+    status = "paused";
+  }
+
+  let elapsedSec: number | null = typeof st?.elapsedSec === "number" ? Math.round(st.elapsedSec) : null;
+  if (elapsedSec === null && st?.startedAt && st?.updatedAt) {
+    const span = (Date.parse(st.updatedAt) - Date.parse(st.startedAt)) / 1000;
+    if (Number.isFinite(span) && span >= 0) elapsedSec = Math.round(span);
+  }
+  if (status === "running" && activeJob?.slug === slug && activeJob.startedAtMs > 0) {
+    const liveRunSec = Math.max(0, Math.round((Date.now() - activeJob.startedAtMs) / 1000));
+    elapsedSec = Math.max(elapsedSec ?? 0, liveRunSec);
+  }
+
+  let etaSec: number | null = null;
+  if (status === "done") {
+    etaSec = 0;
+  } else if (typeof st?.etaSec === "number" && st.etaSec >= 0) {
+    etaSec = Math.round(st.etaSec);
+  } else if (sceneCount > 0) {
+    const remImgs = Math.max(0, sceneCount - doneImages);
+    const remAudio = Math.max(0, sceneCount - doneAudio);
+    const remClips = Math.max(0, sceneCount - doneClips);
+    etaSec = remImgs * 425 + remAudio * 2 + remClips * 6 + 15;
   }
 
   return {
@@ -329,11 +363,18 @@ function summarizeStory(slug: string) {
     resolution: sb?.resolution ?? "1080x1920",
     theme: sb?.theme ?? "default",
     fps: sb?.fps ?? 30,
-    sceneCount: Array.isArray(sb?.scenes) ? sb!.scenes.length : 0,
+    sceneCount,
+    doneImages,
+    doneAudio,
+    doneClips,
     status,
     progressPct,
     stage,
     hasVideo,
+    elapsedSec,
+    etaSec,
+    startedAt: st?.startedAt ?? null,
+    updatedAt: st?.updatedAt ?? null,
     totalBytes: dirSize(dir),
   };
 }
@@ -635,8 +676,46 @@ function launchRenderJob(slug: string, body: {
   return proc.pid;
 }
 
+function restorePausedJob(): void {
+  if (activeJob || !existsSync(STORIES_DIR)) return;
+  const candidates: Array<{
+    slug: string;
+    updatedMs: number;
+    st: { status?: string; stage?: string; progressPct?: number; message?: string; startedAt?: string; updatedAt?: string };
+  }> = [];
+  for (const entry of readdirSync(STORIES_DIR, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !SLUG_RE.test(entry.name)) continue;
+    const statePath = join(STORIES_DIR, entry.name, "state.json");
+    const st = readJson<{ status?: string; stage?: string; progressPct?: number; message?: string; startedAt?: string; updatedAt?: string }>(statePath);
+    if (!st || (st.status !== "paused" && st.status !== "running")) continue;
+    const parsed = st.updatedAt ? Date.parse(st.updatedAt) : NaN;
+    const updatedMs = Number.isFinite(parsed) ? parsed : statSync(statePath).mtimeMs;
+    candidates.push({ slug: entry.name, updatedMs, st });
+  }
+  candidates.sort((a, b) => b.updatedMs - a.updatedMs);
+  const latest = candidates[0];
+  if (!latest) return;
+  const { slug, st } = latest;
+  const interrupted = st.status === "running";
+  activeJob = {
+    slug,
+    kind: "render",
+    pid: 0,
+    status: "paused",
+    stage: st.stage ?? "paused",
+    pauseRequested: false,
+    progressPct: typeof st.progressPct === "number" ? st.progressPct : 0,
+    message: interrupted
+      ? `Interrupted (${st.message ?? st.stage ?? "mid-render"}) — click Continue to resume`
+      : (st.message ?? "Paused — click Continue to resume"),
+    startedAtMs: st.startedAt ? Date.parse(st.startedAt) || Date.now() : Date.now(),
+    child: null,
+  };
+}
+
 mkdirSync(STORIES_DIR, { recursive: true });
 mkdirSync(join(ROOT, "characters"), { recursive: true });
+restorePausedJob();
 
 const server = Bun.serve({
   hostname: HOST,
@@ -651,6 +730,17 @@ const server = Bun.serve({
       return new Response(Bun.file(UI_PATH), {
         headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" },
       });
+    }
+
+    // Logo & favicon
+    if ((req.method === "GET" || req.method === "HEAD") && (path === "/assets/logo.png" || path === "/favicon.ico" || path === "/favicon.png")) {
+      const logoPath = join(ROOT, "assets", "logo.png");
+      if (existsSync(logoPath)) {
+        return new Response(Bun.file(logoPath), {
+          headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" },
+        });
+      }
+      return new Response("Not found", { status: 404 });
     }
 
     // Live SSE stream (resources + job status + logs)

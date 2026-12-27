@@ -1,10 +1,10 @@
 {
   "views": {
-    "back": "rear back view from behind, hood up",
-    "top": "top-down overhead view, rounded hood from above",
-    "side_hoodie": "side profile silhouette, oversized raised hood",
-    "over_shoulder": "over-the-shoulder rear view, raised hood"
+    "back": "seen strictly from behind, rear view facing away, hood pulled up, walking away into distance",
+    "top": "high overhead bird's-eye top-down view looking straight down, rounded hood silhouette from above",
+    "side_hoodie": "distant wide shot, side silhouette facing right, deep oversized hood covering head",
+    "over_shoulder": "over-the-shoulder rear view looking outward at scenery, back of raised hood in foreground"
   },
   "autoViewCycle": ["back", "side_hoodie", "top", "over_shoulder"],
-  "faceHiddenNegative": "front view, facing camera, visible face, eyes, pupils, snout, nose, mouth, close-up face, portrait, looking at viewer"
+  "faceHiddenNegative": ""
 }

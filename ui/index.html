@@ -4,6 +4,15 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>pocket-montage</title>
+  <link rel="icon" type="image/png" href="/assets/logo.png" />
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("pm-theme");
+        if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+      } catch (e) {}
+    })();
+  </script>
   <style>
     :root {
       --bg: #09090b;
@@ -13,19 +22,60 @@
       --fg: #fafafa;
       --border: #27272a;
       --border-hi: #3f3f46;
+      --btn-hover: #202024;
       --primary: #fafafa;
       --primary-fg: #09090b;
+      --primary-hover: #e4e4e7;
+      --bar-track: #27272a;
+      --surface-deep: #050507;
+      --log-fg: #d4d4d8;
+      --backdrop: rgba(0, 0, 0, 0.68);
+      --toast-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
       --ok: #22c55e;
+      --ok-fg: #86efac;
       --ok-bg: rgba(34, 197, 94, 0.12);
       --warn: #f59e0b;
+      --warn-fg: #fcd34d;
       --warn-bg: rgba(245, 158, 11, 0.12);
       --err: #ef4444;
+      --err-fg: #fca5a5;
       --err-bg: rgba(239, 68, 68, 0.12);
       --info: #3b82f6;
+      --info-fg: #93c5fd;
       --info-bg: rgba(59, 130, 246, 0.12);
       --radius: 10px;
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       --sans: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    }
+    :root[data-theme="light"] {
+      --bg: #f4f4f5;
+      --card: #ffffff;
+      --muted: #f4f4f5;
+      --muted-fg: #52525b;
+      --fg: #18181b;
+      --border: #e4e4e7;
+      --border-hi: #a1a1aa;
+      --btn-hover: #e4e4e7;
+      --primary: #18181b;
+      --primary-fg: #fafafa;
+      --primary-hover: #27272a;
+      --bar-track: #e4e4e7;
+      --surface-deep: #f4f4f5;
+      --log-fg: #27272a;
+      --backdrop: rgba(24, 24, 27, 0.42);
+      --toast-shadow: 0 8px 24px rgba(24, 24, 27, 0.16);
+      --ok: #16a34a;
+      --ok-fg: #15803d;
+      --ok-bg: rgba(22, 163, 74, 0.12);
+      --warn: #d97706;
+      --warn-fg: #b45309;
+      --warn-bg: rgba(217, 119, 6, 0.12);
+      --err: #dc2626;
+      --err-fg: #b91c1c;
+      --err-bg: rgba(220, 38, 38, 0.1);
+      --info: #2563eb;
+      --info-fg: #1d4ed8;
+      --info-bg: rgba(37, 99, 235, 0.1);
     }
     * { box-sizing: border-box; }
     html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); font-family: var(--sans); font-size: 14px; line-height: 1.45; }
@@ -35,24 +85,24 @@
     .wrap { max-width: 1280px; margin: 0 auto; padding: 16px; }
     header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 14px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
     .brand { display: flex; align-items: center; gap: 10px; }
-    .logo { width: 30px; height: 30px; border-radius: 8px; background: var(--fg); color: var(--bg); display: grid; place-items: center; font-weight: 800; font-size: 14px; letter-spacing: -0.05em; }
+    .logo { width: 34px; height: 34px; border-radius: 8px; object-fit: contain; display: block; flex-shrink: 0; }
     .brand h1 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.02em; }
     .brand span { color: var(--muted-fg); font-size: 12px; }
     .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--muted); color: var(--fg); cursor: pointer; font-size: 13px; font-weight: 500; transition: background .12s, border-color .12s; white-space: nowrap; }
-    .btn:hover:not(:disabled) { border-color: var(--border-hi); background: #202024; }
+    .btn:hover:not(:disabled) { border-color: var(--border-hi); background: var(--btn-hover); }
     .btn:disabled { opacity: .45; cursor: not-allowed; }
     .btn-primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
-    .btn-primary:hover:not(:disabled) { background: #e4e4e7; }
-    .btn-danger { border-color: rgba(239,68,68,.35); background: var(--err-bg); color: #fca5a5; }
-    .btn-warn { border-color: rgba(245,158,11,.4); background: var(--warn-bg); color: #fcd34d; }
+    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+    .btn-danger { border-color: rgba(239,68,68,.35); background: var(--err-bg); color: var(--err-fg); }
+    .btn-warn { border-color: rgba(245,158,11,.4); background: var(--warn-bg); color: var(--warn-fg); }
     .btn-warn:hover:not(:disabled) { background: rgba(245,158,11,.2); border-color: rgba(245,158,11,.6); }
     .btn-sm { padding: 5px 9px; font-size: 12px; border-radius: 6px; }
     .badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--border); background: var(--muted); color: var(--muted-fg); text-transform: uppercase; letter-spacing: .03em; }
-    .badge.done { color: #86efac; border-color: rgba(34,197,94,.3); background: var(--ok-bg); }
-    .badge.running { color: #93c5fd; border-color: rgba(59,130,246,.35); background: var(--info-bg); }
-    .badge.paused { color: #fcd34d; border-color: rgba(245,158,11,.4); background: var(--warn-bg); }
-    .badge.error { color: #fca5a5; border-color: rgba(239,68,68,.35); background: var(--err-bg); }
+    .badge.done { color: var(--ok-fg); border-color: rgba(34,197,94,.3); background: var(--ok-bg); }
+    .badge.running { color: var(--info-fg); border-color: rgba(59,130,246,.35); background: var(--info-bg); }
+    .badge.paused { color: var(--warn-fg); border-color: rgba(245,158,11,.4); background: var(--warn-bg); }
+    .badge.error { color: var(--err-fg); border-color: rgba(239,68,68,.35); background: var(--err-bg); }
     .badge.draft, .badge.idle { color: var(--muted-fg); }
     .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted-fg); display: inline-block; }
     .dot.live { background: var(--info); box-shadow: 0 0 0 3px rgba(59,130,246,.2); }
@@ -63,7 +113,7 @@
     .metric-label { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted-fg); display: flex; justify-content: space-between; align-items: center; }
     .metric-val { font-family: var(--mono); font-size: 18px; font-weight: 600; margin: 4px 0 6px; font-variant-numeric: tabular-nums; }
     .metric-sub { font-size: 11px; color: var(--muted-fg); font-family: var(--mono); margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .bar { height: 6px; background: #27272a; border-radius: 999px; overflow: hidden; }
+    .bar { height: 6px; background: var(--bar-track); border-radius: 999px; overflow: hidden; }
     .bar > i { display: block; height: 100%; background: var(--fg); transition: width .25s ease; }
     .bar.blue > i { background: var(--info); }
     .bar.green > i { background: var(--ok); }
@@ -96,21 +146,21 @@
     .scene-card { border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--bg); margin-bottom: 10px; }
     .scene-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
     .scene-body { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 12px; align-items: start; }
-    .thumb { width: 120px; max-height: 220px; border-radius: 6px; border: 1px solid var(--border); object-fit: contain; background: #050507; display: block; cursor: zoom-in; transition: border-color .12s; }
+    .thumb { width: 120px; max-height: 220px; border-radius: 6px; border: 1px solid var(--border); object-fit: contain; background: var(--surface-deep); display: block; cursor: zoom-in; transition: border-color .12s; }
     .thumb:hover { border-color: var(--fg); }
     .cands { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 8px; margin-top: 10px; }
     .cand { border: 1px solid var(--border); border-radius: 6px; padding: 4px; background: var(--card); text-align: center; }
     .cand.picked { border-color: var(--ok); }
-    .cand img { width: 100%; max-height: 170px; object-fit: contain; background: #050507; border-radius: 4px; display: block; margin-bottom: 4px; cursor: zoom-in; }
+    .cand img { width: 100%; max-height: 170px; object-fit: contain; background: var(--surface-deep); border-radius: 4px; display: block; margin-bottom: 4px; cursor: zoom-in; }
     .cand img:hover { opacity: .9; }
     #imgModal { width: min(94vw, 760px); padding: 14px; }
     #imgModal img { width: 100%; max-height: 72vh; object-fit: contain; border-radius: 8px; background: #000; border: 1px solid var(--border); display: block; }
-    pre.log { background: #050507; border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-family: var(--mono); font-size: 11.5px; color: #d4d4d8; max-height: 280px; overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 8px 0 0; }
+    pre.log { background: var(--surface-deep); border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-family: var(--mono); font-size: 11.5px; color: var(--log-fg); max-height: 280px; overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 8px 0 0; }
     audio { width: 100%; height: 32px; margin-top: 8px; }
     .empty { padding: 36px 16px; text-align: center; color: var(--muted-fg); border: 1px dashed var(--border); border-radius: 8px; }
     dialog { background: var(--card); color: var(--fg); border: 1px solid var(--border); border-radius: 12px; padding: 18px; width: min(440px, 92vw); }
-    dialog::backdrop { background: rgba(0,0,0,.68); }
-    .toast { position: fixed; bottom: 16px; right: 16px; background: var(--card); border: 1px solid var(--border-hi); border-radius: 8px; padding: 9px 13px; font-size: 12.5px; box-shadow: 0 8px 24px rgba(0,0,0,.5); display: none; z-index: 50; }
+    dialog::backdrop { background: var(--backdrop); }
+    .toast { position: fixed; bottom: 16px; right: 16px; background: var(--card); border: 1px solid var(--border-hi); border-radius: 8px; padding: 9px 13px; font-size: 12.5px; box-shadow: var(--toast-shadow); display: none; z-index: 50; }
     .toast.show { display: block; }
     @media (max-width: 900px) {
       .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -124,7 +174,7 @@
   <div class="wrap">
     <header>
       <div class="brand">
-        <div class="logo">PM</div>
+        <img class="logo" src="/assets/logo.png" alt="pocket-montage" />
         <div>
           <h1>pocket-montage</h1>
           <span>ARM64 Sequential Video Studio</span>
@@ -132,6 +182,7 @@
       </div>
       <div class="row">
         <span class="badge idle" id="connBadge"><i class="dot" id="connDot"></i><span id="connText">Connecting</span></span>
+        <button class="btn btn-sm" id="btnThemeToggle" title="Toggle day / night mode">☀ Day</button>
         <button class="btn btn-sm" id="btnRefresh">Refresh</button>
         <button class="btn btn-sm" id="btnNew">+ New Story</button>
         <button class="btn btn-primary btn-sm" id="btnAutoMake">Auto-Make Video</button>
@@ -179,6 +230,7 @@
           <span id="bannerMsg" class="muted"></span>
         </div>
         <div class="row">
+          <span id="bannerTime" class="muted mono" style="font-size:12px"></span>
           <span id="bannerPct" class="mono">0%</span>
           <button class="btn btn-warn btn-sm" id="btnPause">Pause</button>
           <button class="btn btn-primary btn-sm" id="btnContinue" style="display:none">▶ Continue</button>
@@ -350,10 +402,51 @@ function fmtBytes(b) {
 }
 
 function fmtDur(sec) {
-  if (!sec && sec !== 0) return "0s";
+  if (sec === null || sec === undefined || Number.isNaN(sec)) return "—";
   sec = Math.max(0, Math.floor(sec));
-  const m = Math.floor(sec / 60), s = sec % 60;
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (h > 0) return m ? `${h}h ${m}m` : `${h}h`;
   return m ? `${m}m ${s}s` : `${s}s`;
+}
+
+function estimateStoryTiming(e, detail) {
+  const scenes = e.sceneCount || (detail?.storyboard?.scenes?.length ?? 0);
+  const isJobThis = currentJob && currentJob.slug === e.slug;
+  const status = (isJobThis && (currentJob.status === "running" || currentJob.status === "paused")) ? currentJob.status : e.status;
+  const pct = (isJobThis && (status === "running" || status === "paused")) ? (currentJob.progressPct || 0) : (e.progressPct || 0);
+  const st = detail?.state || null;
+
+  let elapsedSec = typeof e.elapsedSec === "number" ? e.elapsedSec : (typeof st?.elapsedSec === "number" ? st.elapsedSec : null);
+  if (elapsedSec === null && st?.startedAt && st?.updatedAt) {
+    const span = (Date.parse(st.updatedAt) - Date.parse(st.startedAt)) / 1000;
+    if (Number.isFinite(span) && span >= 0) elapsedSec = Math.round(span);
+  }
+  if (status === "running" && isJobThis && currentJob.startedAtMs > 0) {
+    const liveSec = Math.max(0, Math.floor((Date.now() - currentJob.startedAtMs) / 1000));
+    elapsedSec = Math.max(elapsedSec ?? 0, liveSec);
+  }
+
+  let etaSec = null;
+  if (status === "done") {
+    etaSec = 0;
+  } else if (typeof e.etaSec === "number" && e.etaSec >= 0) {
+    etaSec = e.etaSec;
+  } else if (typeof st?.etaSec === "number" && st.etaSec >= 0) {
+    etaSec = st.etaSec;
+  } else if (scenes > 0) {
+    const doneImgs = typeof e.doneImages === "number"
+      ? e.doneImages
+      : Array.isArray(detail?.sceneImages)
+        ? detail.sceneImages.filter((f) => /^scene_\d+\./.test(f)).length
+        : Math.round(Math.max(0, Math.min(1, (pct - 10) / 65)) * scenes);
+    const remImgs = Math.max(0, scenes - doneImgs);
+    etaSec = remImgs * 425 + scenes * 6 + 15;
+  }
+
+  const totalEstSec = (elapsedSec !== null && etaSec !== null) ? elapsedSec + etaSec : (scenes > 0 ? scenes * 433 + 15 : null);
+  return { status, pct, elapsedSec, etaSec, totalEstSec };
 }
 
 function esc(s) {
@@ -425,14 +518,19 @@ function updateMetrics(m, job) {
     $("jobVal").textContent = job.slug;
     $("jobBar").className = pausing ? "bar warn" : "bar blue";
     $("jobBar").firstElementChild.style.width = (job.progressPct || 0) + "%";
-    const child = job.child ? `${job.child.comm} pid=${job.child.pid} rss=${job.child.rssMB}MB` : `pid=${job.pid} ${fmtDur((Date.now() - job.startedAtMs)/1000)}`;
-    $("jobSub").textContent = pausing ? "will pause after current step" : child;
+    const storyMatch = stories.find((s) => s.slug === job.slug) || (selectedDetail?.slug === job.slug ? selectedDetail : null);
+    const timing = storyMatch ? estimateStoryTiming(storyMatch, selectedDetail?.slug === job.slug ? selectedDetail : null) : null;
+    const elapsedLive = timing?.elapsedSec ?? Math.max(0, Math.floor((Date.now() - job.startedAtMs) / 1000));
+    const etaPart = timing?.etaSec !== null && timing?.etaSec !== undefined ? ` · ETA ~${fmtDur(timing.etaSec)}` : "";
+    const child = job.child ? `${job.child.comm} ${job.child.rssMB}MB · ${fmtDur(elapsedLive)}` : `pid=${job.pid} · ${fmtDur(elapsedLive)}`;
+    $("jobSub").textContent = pausing ? "will pause after current step" : `${child}${etaPart}`;
     $("bannerBadge").className = pausing ? "badge paused" : "badge running";
     $("bannerDot").className = pausing ? "dot warn" : "dot live";
     $("bannerStatus").textContent = pausing ? "PAUSING" : "RUNNING";
     $("bannerBarWrap").className = pausing ? "bar warn" : "bar blue";
     $("bannerSlug").textContent = job.slug;
     $("bannerMsg").textContent = pausing ? `${job.message || ""} (pausing after current step...)` : (job.message || "");
+    $("bannerTime").textContent = `⏱ ${fmtDur(elapsedLive)}${etaPart}`;
     $("bannerPct").textContent = (job.progressPct || 0) + "%";
     $("bannerBar").style.width = (job.progressPct || 0) + "%";
     const pauseBtn = $("btnPause");
@@ -447,13 +545,18 @@ function updateMetrics(m, job) {
     $("jobVal").textContent = job.slug;
     $("jobBar").className = "bar warn";
     $("jobBar").firstElementChild.style.width = (job.progressPct || 0) + "%";
-    $("jobSub").textContent = "ready to continue from last done";
+    const storyMatch = stories.find((s) => s.slug === job.slug) || (selectedDetail?.slug === job.slug ? selectedDetail : null);
+    const timing = storyMatch ? estimateStoryTiming(storyMatch, selectedDetail?.slug === job.slug ? selectedDetail : null) : null;
+    const elapsedText = timing?.elapsedSec !== null && timing?.elapsedSec !== undefined ? `⏱ ${fmtDur(timing.elapsedSec)}` : "";
+    const etaText = timing?.etaSec !== null && timing?.etaSec !== undefined ? `~${fmtDur(timing.etaSec)} left` : "";
+    $("jobSub").textContent = [elapsedText, etaText].filter(Boolean).join(" · ") || "ready to continue from last done";
     $("bannerBadge").className = "badge paused";
     $("bannerDot").className = "dot warn";
     $("bannerStatus").textContent = "PAUSED";
     $("bannerBarWrap").className = "bar warn";
     $("bannerSlug").textContent = job.slug;
     $("bannerMsg").textContent = job.message || "Paused — click Continue to resume";
+    $("bannerTime").textContent = [elapsedText, etaText].filter(Boolean).join(" · ");
     $("bannerPct").textContent = (job.progressPct || 0) + "%";
     $("bannerBar").style.width = (job.progressPct || 0) + "%";
     $("btnPause").style.display = "none";
@@ -482,9 +585,16 @@ function renderList() {
     return;
   }
   $("epList").innerHTML = filtered.map((e) => {
-    const isJobThis = currentJob && currentJob.slug === e.slug;
-    const status = (isJobThis && (currentJob.status === "running" || currentJob.status === "paused")) ? currentJob.status : e.status;
-    const pct = (isJobThis && (status === "running" || status === "paused")) ? currentJob.progressPct : e.progressPct;
+    const t = estimateStoryTiming(e, selectedDetail?.slug === e.slug ? selectedDetail : null);
+    const status = t.status;
+    const pct = t.pct;
+    const timeLabel = status === "done"
+      ? (t.elapsedSec !== null ? `⏱ ${fmtDur(t.elapsedSec)}` : "done")
+      : status === "running"
+        ? `⏱ ${fmtDur(t.elapsedSec ?? 0)}${t.etaSec !== null ? ` · ETA ~${fmtDur(t.etaSec)}` : ""}`
+        : status === "paused"
+          ? `${t.elapsedSec !== null ? `⏱ ${fmtDur(t.elapsedSec)} · ` : ""}${t.etaSec !== null ? `~${fmtDur(t.etaSec)} left` : "paused"}`
+          : (t.totalEstSec !== null ? `est ~${fmtDur(t.totalEstSec)}` : "");
     return `
       <div class="ep-item ${e.slug === selectedSlug ? "active" : ""}" data-slug="${esc(e.slug)}">
         <div class="ep-title">
@@ -496,6 +606,7 @@ function renderList() {
           <span>${esc(e.theme || "default")}</span>
           <span>${e.sceneCount} scenes</span>
           <span>${fmtBytes(e.totalBytes)}</span>
+          ${timeLabel ? `<span>${esc(timeLabel)}</span>` : ""}
         </div>
         <div class="bar ${status === "running" ? "blue" : status === "paused" ? "warn" : status === "done" ? "green" : ""}" style="margin-top:6px;height:4px">
           <i style="width:${pct}%"></i>
@@ -772,6 +883,14 @@ function renderDetail() {
           <span>${d.storyboard?.fps || 30} fps</span>
           <span>theme: ${esc(d.storyboard?.theme || "default")}</span>
           <span>${fmtBytes(d.totalBytes)}</span>
+          ${(() => {
+            const t = estimateStoryTiming(d, d);
+            const parts = [];
+            if (t.elapsedSec !== null) parts.push(`${status === "done" ? "total" : "elapsed"}: ${fmtDur(t.elapsedSec)}`);
+            if (status !== "done" && t.etaSec !== null) parts.push(`ETA: ~${fmtDur(t.etaSec)}`);
+            if (status !== "done" && t.totalEstSec !== null) parts.push(`est total: ~${fmtDur(t.totalEstSec)}`);
+            return parts.map((p) => `<span>⏱ ${esc(p)}</span>`).join("");
+          })()}
         </div>
       </div>
       <div class="row">
@@ -1027,6 +1146,18 @@ document.addEventListener("keydown", (e) => {
 });
 
 $("searchInput").addEventListener("input", renderList);
+function applyUiTheme(mode) {
+  const next = mode === "light" ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", next);
+  try { localStorage.setItem("pm-theme", next); } catch {}
+  const btn = $("btnThemeToggle");
+  if (btn) btn.textContent = next === "light" ? "☾ Night" : "☀ Day";
+}
+applyUiTheme(document.documentElement.getAttribute("data-theme") || "dark");
+$("btnThemeToggle").addEventListener("click", () => {
+  const cur = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+  applyUiTheme(cur === "light" ? "dark" : "light");
+});
 $("btnRefresh").addEventListener("click", () => { fetchStories(); toast("Refreshed"); });
 $("btnPause").addEventListener("click", togglePause);
 $("btnContinue").addEventListener("click", () => continueRender());

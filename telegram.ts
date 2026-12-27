@@ -354,7 +354,7 @@ async function handleCommand(token: string, chatId: string, text: string): Promi
   if (cmd === "/continue" || cmd === "/resume") {
     let slug = arg;
     if (!slug) {
-      const paused = listStoriesSummary().find((s) => s.status === "paused");
+      const paused = listStoriesSummary().find((s) => s.status === "paused" || s.status === "running");
       slug = paused?.slug ?? "";
     }
     if (!slug || !SLUG_RE.test(slug)) {
