@@ -1,5 +1,7 @@
 import { existsSync, readFileSync } from "fs";
 import { join, resolve } from "path";
+import { hashSeed } from "../core/text.ts";
+import type { CastMember, ImageConfig, Scene, StoryAttributes } from "../core/types.ts";
 
 export type CameraView = "back" | "top" | "side_hoodie" | "over_shoulder" | "scenic";
 export type CharacterGroup = "animals" | "weather" | "fruits" | "friends";
@@ -55,7 +57,7 @@ export interface PromptDefaults {
   };
 }
 
-const PROMPTS_DIR = resolve(import.meta.dir, "prompts");
+const PROMPTS_DIR = resolve(import.meta.dir, "../../prompts");
 
 const GROUP_KEYWORDS: Record<CharacterGroup, string[]> = {
   friends: ["friend", "friends", "kid", "kids", "child", "children", "boy", "girl", "school", "village", "neighborhood", "team", "classmates", "siblings", "group", "amy", "rosy", "max", "leo"],
@@ -66,10 +68,10 @@ const GROUP_KEYWORDS: Record<CharacterGroup, string[]> = {
 
 const FALLBACK_VIEWS: ViewPromptsConfig = {
   views: {
-    back: "seen strictly from behind, rear view facing away, hood pulled up, walking away into distance",
-    top: "high overhead bird's-eye top-down view looking straight down, rounded hood silhouette from above",
-    side_hoodie: "distant wide shot, side silhouette facing right, deep oversized hood covering head",
-    over_shoulder: "over-the-shoulder rear view looking outward at scenery, back of raised hood in foreground",
+    back: "seen from behind, back view",
+    top: "bird's-eye top-down view",
+    side_hoodie: "side profile view, wide shot",
+    over_shoulder: "rear view looking outward",
   },
   autoViewCycle: ["back", "side_hoodie", "top", "over_shoulder"],
   faceHiddenNegative: "",
@@ -81,7 +83,7 @@ function readText(relPath: string): string {
   return readFileSync(full, "utf-8").trim();
 }
 
-function readJson<T>(relPath: string, fallback: T): T {
+function readJsonFile<T>(relPath: string, fallback: T): T {
   const full = join(PROMPTS_DIR, relPath);
   if (!existsSync(full)) return fallback;
   try {
@@ -92,7 +94,7 @@ function readJson<T>(relPath: string, fallback: T): T {
 }
 
 export function loadViewPrompts(): ViewPromptsConfig {
-  return readJson<ViewPromptsConfig>("image/views.json", FALLBACK_VIEWS);
+  return readJsonFile<ViewPromptsConfig>("image/views.json", FALLBACK_VIEWS);
 }
 
 export function loadImagePrompts(fallbackStyle = "", fallbackNegative = ""): {
@@ -108,9 +110,9 @@ export function loadImagePrompts(fallbackStyle = "", fallbackNegative = ""): {
 }
 
 export function loadPromptDefaults(): PromptDefaults {
-  return readJson<PromptDefaults>("image/defaults.json", {
+  return readJsonFile<PromptDefaults>("image/defaults.json", {
     attributes: {
-      art_style: "cozy storybook watercolor, warm daylight",
+      art_style: "adorable 3d stylized children's animated storybook movie still, cozy pastel colors",
       palette: "warm cream, sage green, soft gold",
       setting: "peaceful sunlit woodland meadow",
       outfit: "ginger fox kit, forest-green hoodie up, tan pack",
@@ -136,7 +138,7 @@ export function loadPromptDefaults(): PromptDefaults {
 }
 
 export function loadAutoStorySeeds(): AutoStorySeed[] {
-  return readJson<AutoStorySeed[]>("stories/auto-seeds.json", []);
+  return readJsonFile<AutoStorySeed[]>("stories/auto-seeds.json", []);
 }
 
 export function formatVisualPromptForSd(raw: string): string {
@@ -150,6 +152,15 @@ export function formatVisualPromptForSd(raw: string): string {
 const NARRATION_NOISE_RE =
   /\b(can you spot|let'?s count|what should we try|don'?t worry|oh no|whoa|hooray|whoosh|phew|aha|remember|ready to|three two one|one two three|hello|thank you|thanks for|good morning|happy new year|wait a second|hold on)\b/gi;
 
+const STOP_WORDS = new Set([
+  "the", "and", "for", "with", "that", "this", "from", "into", "onto", "over", "under", "about",
+  "your", "our", "their", "his", "her", "its", "they", "them", "she", "him", "you", "are", "was",
+  "were", "will", "would", "could", "should", "have", "has", "had", "not", "but", "all", "one",
+  "two", "three", "four", "how", "what", "when", "where", "why", "who", "very", "just", "now",
+  "then", "soon", "here", "there", "look", "looks", "see", "saw", "felt", "feel", "made", "make",
+  "said", "says", "like", "even", "still", "also", "back", "away", "right", "left", "down", "out",
+]);
+
 export function buildNarrationVisualContext(narration: string, existingVisualPrompt = ""): string {
   const cleaned = narration
     .replace(/["'“”‘’!?—–]+/g, " ")
@@ -158,20 +169,11 @@ export function buildNarrationVisualContext(narration: string, existingVisualPro
     .trim();
   if (!cleaned) return "";
   const existing = existingVisualPrompt.toLowerCase();
-  const stop = new Set([
-    "the", "and", "for", "with", "that", "this", "from", "into", "onto", "over", "under", "about",
-    "your", "our", "their", "his", "her", "its", "they", "them", "she", "him", "you", "are", "was",
-    "were", "will", "would", "could", "should", "have", "has", "had", "not", "but", "all", "one",
-    "two", "three", "four", "how", "what", "when", "where", "why", "who", "very", "just", "now",
-    "then", "soon", "here", "there", "look", "looks", "see", "saw", "felt", "feel", "made", "make",
-    "said", "says", "like", "even", "still", "also", "back", "away", "right", "left", "down", "out",
-  ]);
   const words = cleaned
     .split(/\s+/)
     .map((w) => w.replace(/[^a-zA-Z0-9-]/g, ""))
-    .filter((w) => w.length >= 3 && !stop.has(w.toLowerCase()));
+    .filter((w) => w.length >= 3 && !STOP_WORDS.has(w.toLowerCase()));
   const missing = Array.from(new Set(words.filter((w) => !existing.includes(w.toLowerCase()))));
-  if (missing.length === 0) return "";
   return missing.slice(0, 12).join(" ");
 }
 
@@ -250,4 +252,118 @@ export function buildStoryboardPrompt(vars: {
     .replaceAll("{{durationRule}}", durationRule)
     .replaceAll("{{castRule}}", castRule)
     .replaceAll("{{storyPrompt}}", vars.storyPrompt);
+}
+
+/**
+ * Pure prompt assembler shared by both batch rendering and single-scene regeneration.
+ * Keeps subject/action prioritized for SDXL-Lightning's CLIP encoders and injects missing
+ * character visual locks and concrete narration nouns without duplicating phrases.
+ */
+export function buildImagePrompt(
+  imageCfg: Pick<ImageConfig, "stylePrefix" | "negativePrompt" | "seedBase">,
+  scene: Scene,
+  cast: Record<string, CastMember>,
+  attributes?: StoryAttributes,
+  storyTitle?: string,
+): { prompt: string; negative: string; seedBase: number } {
+  const imgPrompts = loadImagePrompts(imageCfg.stylePrefix ?? "", imageCfg.negativePrompt ?? "");
+  const parts: string[] = [];
+  const rawStyle = attributes?.art_style?.trim() || "";
+  const artStyle =
+    rawStyle && /\b(2d|gouache|storybook illustration|children's book|watercolor)\b/i.test(rawStyle)
+      ? rawStyle
+      : imgPrompts.stylePrefix || rawStyle;
+  if (artStyle) parts.push(artStyle);
+  parts.push("single continuous scene");
+
+  const negParts: string[] = [];
+  if (imgPrompts.negativePrompt) negParts.push(imgPrompts.negativePrompt);
+
+  const sceneVisual = formatVisualPromptForSd(scene.visual_prompt);
+  if (sceneVisual) parts.push(sceneVisual);
+  const sceneLower = sceneVisual.toLowerCase();
+  const hasExplicitView =
+    /\b(from behind|back view|rear view|bird'?s?-?eye|top[- ]?down|overhead|side profile|side view|over[- ]?the[- ]?shoulder|over[- ]?shoulder)\b/i.test(
+      sceneVisual,
+    );
+
+  const storySalt = storyTitle ? hashSeed(storyTitle) : 0;
+  let seedBase = imageCfg.seedBase + storySalt + scene.id * 977;
+  const members = (scene.characters ?? [])
+    .map((k) => cast[k.toLowerCase()])
+    .filter((m): m is CastMember => Boolean(m));
+
+  if (members.length > 0) {
+    const primary = members[0]!;
+    const isMulti = members.length > 1;
+    const isFaceHidden = primary.framing === "face_hidden" || (!primary.framing && primary.group === "animals");
+
+    if (!isMulti && isFaceHidden && scene.view !== "scenic" && !hasExplicitView) {
+      const cycle = imgPrompts.views.autoViewCycle;
+      const viewKey: Exclude<CameraView, "scenic"> =
+        scene.view && scene.view !== "scenic"
+          ? scene.view
+          : cycle[(Math.max(1, scene.id) - 1) % cycle.length]!;
+      parts.push(imgPrompts.views.views[viewKey]);
+    }
+
+    const pushMissingLock = (lockRaw: string) => {
+      for (const chunk of lockRaw.split(",").map((c) => c.trim()).filter(Boolean)) {
+        const words = chunk.toLowerCase().split(/\s+/).filter((w) => w.length > 2);
+        const alreadyCovered = words.length > 0 && words.every((w) => sceneLower.includes(w));
+        if (!alreadyCovered) parts.push(chunk);
+      }
+    };
+
+    if (isMulti) {
+      for (const m of members) {
+        if (m.visual_lock?.trim()) pushMissingLock(m.visual_lock.trim());
+        if (m.negative_prompt) negParts.push(m.negative_prompt);
+      }
+    } else if (primary.visual_lock?.trim() && !(isFaceHidden && scene.view === "scenic")) {
+      pushMissingLock(primary.visual_lock.trim());
+    } else if (isFaceHidden && scene.view !== "scenic" && attributes?.outfit?.trim()) {
+      pushMissingLock(attributes.outfit.trim());
+    }
+
+    if (!isMulti && primary.negative_prompt) negParts.push(primary.negative_prompt);
+    if (!isMulti && isFaceHidden && scene.view !== "scenic" && imgPrompts.views.faceHiddenNegative) {
+      negParts.push(imgPrompts.views.faceHiddenNegative);
+    }
+    if (typeof primary.seed_base === "number") seedBase = primary.seed_base + scene.id * 10;
+  }
+
+  const narrCue = scene.narration ? buildNarrationVisualContext(scene.narration, parts.join(" ")) : "";
+  if (narrCue) parts.push(narrCue);
+
+  const chunks = parts
+    .filter(Boolean)
+    .flatMap((p) => p.split(",").map((s) => s.trim()).filter(Boolean));
+  const kept: string[] = [];
+  const seenExact = new Set<string>();
+  let wordCount = 0;
+  const maxWords = 80;
+  for (const chunk of chunks) {
+    const key = chunk.toLowerCase();
+    if (chunk.includes(" ") && seenExact.has(key)) continue;
+    const wc = chunk.split(/\s+/).length;
+    if (kept.length >= 2 && wordCount + wc > maxWords) continue;
+    kept.push(chunk);
+    seenExact.add(key);
+    wordCount += wc;
+  }
+  if (attributes?.palette?.trim()) {
+    const pal = attributes.palette.replace(/_/g, " ").trim();
+    if (wordCount + pal.split(/\s+/).length <= maxWords + 6) {
+      kept.push(pal);
+    }
+  }
+
+  return {
+    prompt: kept.join(", "),
+    negative: Array.from(
+      new Set(negParts.flatMap((n) => n.split(",").map((s) => s.trim()).filter(Boolean))),
+    ).join(", "),
+    seedBase: scene.seed ?? seedBase,
+  };
 }

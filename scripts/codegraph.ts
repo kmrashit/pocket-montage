@@ -32,7 +32,7 @@ export interface CodeGraph {
 export const PROJECT_ROOT = resolve(import.meta.dir, "..");
 export const DEFAULT_CODEGRAPH_PATH = resolve(PROJECT_ROOT, "local", "codegraph.json");
 
-const INCLUDE_DIRS = ["scripts", "ui"];
+const INCLUDE_DIRS = ["src", "scripts", "ui"];
 const CODE_EXTS = new Set([".ts", ".tsx", ".js", ".mjs", ".cjs", ".html"]);
 const SKIP_DIRS = new Set([
   "node_modules",
