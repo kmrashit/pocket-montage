@@ -847,7 +847,7 @@ function renderDetail() {
       }
       const isPan = s.motion === "pan_left" || s.motion === "pan_right";
       const [rw, rh] = String(d.storyboard?.resolution || "1080x1920").split("x").map(Number);
-      const targetDim = rh > rw ? (isPan ? "448×640" : "384×640") : rw > rh ? (isPan ? "704×384" : "640×384") : "512×512";
+      const targetDim = rh > rw ? (isPan ? "576×896" : "512×896") : rw > rh ? (isPan ? "960×512" : "896×512") : "512×512";
       return `
         <div class="scene-card">
           <div class="scene-head">
@@ -1163,9 +1163,16 @@ function connectStream() {
     const msg = JSON.parse(ev.data);
     if (msg.logs && Array.isArray(msg.logs)) lastLogs = msg.logs;
     const prevRunning = currentJob?.status === "running";
+    const prevKind = currentJob?.kind;
+    const prevMsg = currentJob?.message;
     const nowRunning = msg.job?.status === "running";
     updateMetrics(msg.metrics, msg.job);
     if (prevRunning !== nowRunning) {
+      if (prevRunning && !nowRunning && msg.job?.status === "done") {
+        toast(msg.job.message || (prevKind === "regen-scene" ? "Scene image updated!" : "Job finished!"));
+      } else if (prevRunning && !nowRunning && msg.job?.status === "error") {
+        toast(msg.job.message || prevMsg || "Job failed");
+      }
       fetchStories();
     } else {
       renderList();
