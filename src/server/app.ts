@@ -8,7 +8,6 @@ import { synthesizeVoiceover } from "../media/tts.ts";
 import {
   buildImagePrompt,
   loadAutoStorySeeds,
-  loadViewPrompts,
   selectCastForStory,
   type CameraView,
   type CharacterGroup,
@@ -107,7 +106,6 @@ function handleGetResources(): Response {
   const prompts = [
     "prompts/image/style.txt",
     "prompts/image/defaults.json",
-    "prompts/image/views.json",
     "prompts/storyboard.txt",
   ]
     .filter((rel) => existsSync(join(ROOT_DIR, rel)))
@@ -442,7 +440,7 @@ async function handleRequest(req: Request): Promise<Response> {
       name,
       species: body.species?.trim() || "woodland animal",
       visual_lock: body.visual_lock.trim(),
-      negative_prompt: body.negative_prompt?.trim() || loadViewPrompts().faceHiddenNegative,
+      negative_prompt: body.negative_prompt?.trim() || "",
       seed_base: Number.isInteger(body.seed_base) ? Number(body.seed_base) : 7600 + Object.keys(characters).length * 100,
       tone: body.tone?.trim() || "warm, cozy, friendly",
       catchphrase: body.catchphrase?.trim() || "",

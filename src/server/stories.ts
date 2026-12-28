@@ -126,7 +126,7 @@ export function createStoryScaffold(opts: {
     ? "Storybook friends illustration (multi-character scenes allowed)"
     : isScenicGroup
       ? "Storybook scenic object (natural lighting)"
-      : "Face-hidden animal storybook (back, top-down, side profile, over-the-shoulder)";
+      : "Expressive 3D stylized animated storybook (natural camera framing)";
 
   writeFileSync(
     join(dir, "brief.md"),

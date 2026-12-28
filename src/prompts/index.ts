@@ -19,12 +19,6 @@ export interface CastMemberLike {
   tone?: string;
 }
 
-export interface ViewPromptsConfig {
-  views: Record<Exclude<CameraView, "scenic">, string>;
-  autoViewCycle: Array<Exclude<CameraView, "scenic">>;
-  faceHiddenNegative: string;
-}
-
 export interface AutoStorySeed {
   title: string;
   theme: string;
@@ -66,17 +60,6 @@ const GROUP_KEYWORDS: Record<CharacterGroup, string[]> = {
   animals: ["animal", "animals", "fox", "cat", "kitten", "bear", "owl", "lion", "tiger", "chameleon", "horse", "pony", "bunny", "rabbit", "hedgehog", "forest", "woods", "jungle", "savanna", "meadow"],
 };
 
-const FALLBACK_VIEWS: ViewPromptsConfig = {
-  views: {
-    back: "seen from behind, back view",
-    top: "bird's-eye top-down view",
-    side_hoodie: "side profile view, wide shot",
-    over_shoulder: "rear view looking outward",
-  },
-  autoViewCycle: ["back", "side_hoodie", "top", "over_shoulder"],
-  faceHiddenNegative: "",
-};
-
 function readText(relPath: string): string {
   const full = join(PROMPTS_DIR, relPath);
   if (!existsSync(full)) return "";
@@ -93,46 +76,39 @@ function readJsonFile<T>(relPath: string, fallback: T): T {
   }
 }
 
-export function loadViewPrompts(): ViewPromptsConfig {
-  return readJsonFile<ViewPromptsConfig>("image/views.json", FALLBACK_VIEWS);
-}
-
 export function loadImagePrompts(fallbackStyle = "", fallbackNegative = ""): {
   stylePrefix: string;
   negativePrompt: string;
-  views: ViewPromptsConfig;
 } {
   return {
     stylePrefix: readText("image/style.txt") || fallbackStyle.trim(),
     negativePrompt: readText("image/negative.txt") || fallbackNegative.trim(),
-    views: loadViewPrompts(),
   };
 }
 
 export function loadPromptDefaults(): PromptDefaults {
   return readJsonFile<PromptDefaults>("image/defaults.json", {
     attributes: {
-      art_style: "adorable 3d stylized children's animated storybook movie still, cozy pastel colors",
-      palette: "warm cream, sage green, soft gold",
-      setting: "peaceful sunlit woodland meadow",
-      outfit: "ginger fox kit, forest-green hoodie up, tan pack",
+      art_style: "3d stylized storybook still",
+      palette: "warm cream, soft gold, sky blue",
+      setting: "sunlit path",
+      outfit: "",
     },
     starterScene: {
       speaker: "narrator_f",
-      view: "back",
-      narration: "Once upon a time, a cozy new adventure began along the quiet forest trail.",
-      visual_prompt:
-        "A ginger fox kit walks strictly from behind along a mossy sunlit forest path.\nTall misty pines frame glowing morning light beams and soft cream wildflowers along the edges.",
+      view: "scenic",
+      narration: "Once upon a time, a gentle new adventure began.",
+      visual_prompt: "A sunlit winding path opens into a cozy wide valley.\nWarm morning light, soft depth, clear sky.",
       motion: "zoom_in",
       duration_sec: 4,
     },
     durationRules: {
-      shorts: "YouTube Shorts limit: Keep total duration strictly UNDER 175 seconds (< 3 minutes). Use crisp 5-8s narration lines.",
-      landscape: "Use comfortable 6-10s narration lines.",
+      shorts: "YouTube Shorts: total < 175s. Per scene: 5-9s (12-18 words, 1-2 gentle sentences).",
+      landscape: "Per scene: 6-10s (16-24 words, 2 warm sentences).",
     },
     castRules: {
-      withCast: "Use ONLY this story-matched cast (max 1 character id per scene in \"characters\"): {{castSummary}}.",
-      empty: "Invent 1 original storybook character or scenic element so it stays consistent.",
+      withCast: "Cast (omit on scenic shots): {{castSummary}}.",
+      empty: "Design 2-4 consistent characters with concise visual locks and distinct voices.",
     },
   });
 }
@@ -254,10 +230,15 @@ export function buildStoryboardPrompt(vars: {
     .replaceAll("{{storyPrompt}}", vars.storyPrompt);
 }
 
+const LOCK_FILLER_WORDS = new Set([
+  "small", "tiny", "little", "fluffy", "cute", "adorable", "cozy", "soft", "big", "wearing", "with", "and",
+]);
+
 /**
  * Pure prompt assembler shared by both batch rendering and single-scene regeneration.
- * Keeps subject/action prioritized for SDXL-Lightning's CLIP encoders and injects missing
- * character visual locks and concrete narration nouns without duplicating phrases.
+ * Orders subject/action first for SDXL-Lightning's CLIP encoders, injects only truly
+ * missing character visual-lock details, and appends concise style/palette tokens
+ * without narration noise or duplicated phrases.
  */
 export function buildImagePrompt(
   imageCfg: Pick<ImageConfig, "stylePrefix" | "negativePrompt" | "seedBase">,
@@ -268,13 +249,6 @@ export function buildImagePrompt(
 ): { prompt: string; negative: string; seedBase: number } {
   const imgPrompts = loadImagePrompts(imageCfg.stylePrefix ?? "", imageCfg.negativePrompt ?? "");
   const parts: string[] = [];
-  const rawStyle = attributes?.art_style?.trim() || "";
-  const artStyle =
-    rawStyle && /\b(2d|gouache|storybook illustration|children's book|watercolor)\b/i.test(rawStyle)
-      ? rawStyle
-      : imgPrompts.stylePrefix || rawStyle;
-  if (artStyle) parts.push(artStyle);
-  parts.push("single continuous scene");
 
   const negParts: string[] = [];
   if (imgPrompts.negativePrompt) negParts.push(imgPrompts.negativePrompt);
@@ -282,10 +256,6 @@ export function buildImagePrompt(
   const sceneVisual = formatVisualPromptForSd(scene.visual_prompt);
   if (sceneVisual) parts.push(sceneVisual);
   const sceneLower = sceneVisual.toLowerCase();
-  const hasExplicitView =
-    /\b(from behind|back view|rear view|bird'?s?-?eye|top[- ]?down|overhead|side profile|side view|over[- ]?the[- ]?shoulder|over[- ]?shoulder)\b/i.test(
-      sceneVisual,
-    );
 
   const storySalt = storyTitle ? hashSeed(storyTitle) : 0;
   let seedBase = imageCfg.seedBase + storySalt + scene.id * 977;
@@ -295,72 +265,67 @@ export function buildImagePrompt(
 
   if (members.length > 0) {
     const primary = members[0]!;
-    const isMulti = members.length > 1;
-    const isFaceHidden = primary.framing === "face_hidden" || (!primary.framing && primary.group === "animals");
-
-    if (!isMulti && isFaceHidden && scene.view !== "scenic" && !hasExplicitView) {
-      const cycle = imgPrompts.views.autoViewCycle;
-      const viewKey: Exclude<CameraView, "scenic"> =
-        scene.view && scene.view !== "scenic"
-          ? scene.view
-          : cycle[(Math.max(1, scene.id) - 1) % cycle.length]!;
-      parts.push(imgPrompts.views.views[viewKey]);
-    }
-
     const pushMissingLock = (lockRaw: string) => {
       for (const chunk of lockRaw.split(",").map((c) => c.trim()).filter(Boolean)) {
-        const words = chunk.toLowerCase().split(/\s+/).filter((w) => w.length > 2);
-        const alreadyCovered = words.length > 0 && words.every((w) => sceneLower.includes(w));
+        const allWords = chunk.toLowerCase().split(/\s+/).filter((w) => w.length > 2);
+        const coreWords = allWords.filter((w) => !LOCK_FILLER_WORDS.has(w));
+        const checkWords = coreWords.length > 0 ? coreWords : allWords;
+        const matched = checkWords.filter((w) => sceneLower.includes(w)).length;
+        const alreadyCovered =
+          checkWords.length > 0 &&
+          (matched === checkWords.length || (matched >= 2 && matched / checkWords.length >= 0.65));
         if (!alreadyCovered) parts.push(chunk);
       }
     };
 
-    if (isMulti) {
-      for (const m of members) {
-        if (m.visual_lock?.trim()) pushMissingLock(m.visual_lock.trim());
-        if (m.negative_prompt) negParts.push(m.negative_prompt);
-      }
-    } else if (primary.visual_lock?.trim() && !(isFaceHidden && scene.view === "scenic")) {
-      pushMissingLock(primary.visual_lock.trim());
-    } else if (isFaceHidden && scene.view !== "scenic" && attributes?.outfit?.trim()) {
-      pushMissingLock(attributes.outfit.trim());
-    }
-
-    if (!isMulti && primary.negative_prompt) negParts.push(primary.negative_prompt);
-    if (!isMulti && isFaceHidden && scene.view !== "scenic" && imgPrompts.views.faceHiddenNegative) {
-      negParts.push(imgPrompts.views.faceHiddenNegative);
+    for (const m of members) {
+      if (m.visual_lock?.trim()) pushMissingLock(m.visual_lock.trim());
+      if (m.negative_prompt) negParts.push(m.negative_prompt);
     }
     if (typeof primary.seed_base === "number") seedBase = primary.seed_base + scene.id * 10;
   }
 
-  const narrCue = scene.narration ? buildNarrationVisualContext(scene.narration, parts.join(" ")) : "";
-  if (narrCue) parts.push(narrCue);
+  // Only fall back to narration keywords when visual_prompt is completely empty.
+  if (!sceneVisual && scene.narration) {
+    const narrCue = buildNarrationVisualContext(scene.narration, parts.join(" "));
+    if (narrCue) parts.push(narrCue);
+  }
 
-  const chunks = parts
-    .filter(Boolean)
-    .flatMap((p) => p.split(",").map((s) => s.trim()).filter(Boolean));
-  const kept: string[] = [];
-  const seenExact = new Set<string>();
-  let wordCount = 0;
-  const maxWords = 80;
-  for (const chunk of chunks) {
-    const key = chunk.toLowerCase();
-    if (chunk.includes(" ") && seenExact.has(key)) continue;
-    const wc = chunk.split(/\s+/).length;
-    if (kept.length >= 2 && wordCount + wc > maxWords) continue;
-    kept.push(chunk);
-    seenExact.add(key);
-    wordCount += wc;
-  }
+  const rawStyle = attributes?.art_style?.trim() || "";
+  const artStyle =
+    rawStyle && /\b(2d|gouache|storybook illustration|children's book|watercolor|claymation|pixel)\b/i.test(rawStyle)
+      ? rawStyle
+      : imgPrompts.stylePrefix || rawStyle;
+  const tailParts: string[] = [];
+  if (artStyle) tailParts.push(artStyle);
   if (attributes?.palette?.trim()) {
-    const pal = attributes.palette.replace(/_/g, " ").trim();
-    if (wordCount + pal.split(/\s+/).length <= maxWords + 6) {
-      kept.push(pal);
-    }
+    tailParts.push(attributes.palette.replace(/_/g, " ").trim());
   }
+
+  const dedupeChunks = (list: string[], maxWords: number): string[] => {
+    const kept: string[] = [];
+    const seenExact = new Set<string>();
+    let wordCount = 0;
+    for (const chunk of list.flatMap((p) => p.split(",").map((s) => s.trim()).filter(Boolean))) {
+      const key = chunk.toLowerCase();
+      if (seenExact.has(key)) continue;
+      const wc = chunk.split(/\s+/).length;
+      if (kept.length >= 2 && wordCount + wc > maxWords) continue;
+      kept.push(chunk);
+      seenExact.add(key);
+      wordCount += wc;
+    }
+    return kept;
+  };
+
+  const tail = dedupeChunks(tailParts, 24);
+  const tailWords = tail.reduce((sum, c) => sum + c.split(/\s+/).length, 0);
+  const head = dedupeChunks(parts, Math.max(32, 72 - tailWords));
+  const headKeys = new Set(head.map((c) => c.toLowerCase()));
+  const finalChunks = [...head, ...tail.filter((c) => !headKeys.has(c.toLowerCase()))];
 
   return {
-    prompt: kept.join(", "),
+    prompt: finalChunks.join(", "),
     negative: Array.from(
       new Set(negParts.flatMap((n) => n.split(",").map((s) => s.trim()).filter(Boolean))),
     ).join(", "),

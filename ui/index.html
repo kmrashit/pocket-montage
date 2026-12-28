@@ -893,12 +893,11 @@ function renderDetail() {
                   <textarea class="input" rows="2" id="prompt_${s.id}" style="font-size:12px">${esc(s.visual_prompt)}</textarea>
                   <div class="row">
                     <select id="view_${s.id}" style="max-width:170px;font-size:12px">
-                      <option value="">auto view</option>
-                      <option value="back" ${s.view === "back" ? "selected" : ""}>back view (hoodie)</option>
-                      <option value="top" ${s.view === "top" ? "selected" : ""}>top-down overhead</option>
-                      <option value="side_hoodie" ${s.view === "side_hoodie" ? "selected" : ""}>side hoodie profile</option>
-                      <option value="over_shoulder" ${s.view === "over_shoulder" ? "selected" : ""}>over-the-shoulder</option>
-                      <option value="scenic" ${s.view === "scenic" ? "selected" : ""}>scenic only</option>
+                      <option value="scenic" ${!s.view || s.view === "scenic" ? "selected" : ""}>auto (prompt decides)</option>
+                      <option value="back" ${s.view === "back" ? "selected" : ""}>back (legacy tag)</option>
+                      <option value="top" ${s.view === "top" ? "selected" : ""}>top (legacy tag)</option>
+                      <option value="side_hoodie" ${s.view === "side_hoodie" ? "selected" : ""}>side (legacy tag)</option>
+                      <option value="over_shoulder" ${s.view === "over_shoulder" ? "selected" : ""}>over-shoulder (legacy)</option>
                     </select>
                     <input class="input mono" id="seed_${s.id}" type="number" placeholder="auto new seed" style="max-width:150px;font-size:12px" />
                     <button class="btn btn-primary btn-sm" data-regen-edit="${s.id}" ${anyRunning ? "disabled" : ""}>Save &amp; Re-render</button>

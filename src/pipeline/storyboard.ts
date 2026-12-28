@@ -49,13 +49,7 @@ export async function generateStoryboard(
 
   const castSummary = selected.members
     .map((c) => {
-      const mode =
-        c.framing === "storybook_portrait"
-          ? "scenic (full storybook look; may pair 1-4 friends)"
-          : c.framing === "scenic_object"
-            ? "scenic"
-            : "back/top/side_hoodie/over_shoulder";
-      return `${c.id} (${c.name}, ${c.species ?? c.group ?? "character"}, view=${mode}: ${c.visual_lock ?? c.tone ?? "storybook character"})`;
+      return `${c.id} (${c.name}, ${c.species ?? c.group ?? "character"}, view=natural storybook framing: ${c.visual_lock ?? c.tone ?? "storybook character"})`;
     })
     .join("; ");
 

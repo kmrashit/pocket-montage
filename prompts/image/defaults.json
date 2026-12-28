@@ -1,24 +1,24 @@
 {
   "attributes": {
-    "art_style": "adorable 3d stylized children's animated storybook movie still, cute rounded proportions, cozy warm glow",
-    "palette": "warm cream, sage green, soft gold",
-    "setting": "peaceful sunlit woodland meadow",
-    "outfit": "ginger fox kit, forest-green hoodie up, tan pack"
+    "art_style": "3d stylized storybook still",
+    "palette": "warm cream, soft gold, sky blue",
+    "setting": "sunlit path",
+    "outfit": ""
   },
   "starterScene": {
     "speaker": "narrator_f",
-    "view": "back",
-    "narration": "Once upon a time, a cozy new adventure began along the quiet forest trail.",
-    "visual_prompt": "A ginger fox kit stands strictly from behind on a mossy sunlit trail, peering down the winding woodland path.\nTall misty pine trees frame warm golden morning beams with soft cream wildflowers along the grassy edges.",
+    "view": "scenic",
+    "narration": "Once upon a time, a gentle new adventure began.",
+    "visual_prompt": "A sunlit winding path opens into a cozy wide valley.\nWarm morning light, soft depth, clear sky.",
     "motion": "zoom_in",
     "duration_sec": 4
   },
   "durationRules": {
-    "shorts": "YouTube Shorts limit: Keep total video duration strictly UNDER 175 seconds (< 3 minutes). For 15-25 interactive scenes, keep each scene sweet and unhurried at 5-9s (12-18 words, 1-2 gentle warm sentences) so young kids can follow easily.",
-    "landscape": "Keep total video duration cozy and unhurried with 6-10s per scene (16-24 words, 2 sweet vivid sentences) across 15-25 interactive scenes."
+    "shorts": "YouTube Shorts: total < 175s. Per scene: 5-9s (12-18 words, 1-2 gentle sentences).",
+    "landscape": "Per scene: 6-10s (16-24 words, 2 warm sentences)."
   },
   "castRules": {
-    "withCast": "Use this story cast (max 1 character id per scene in \"characters\"; omit on scenic-only shots): {{castSummary}}.",
-    "empty": "Design 2-4 original storybook characters suited to the story with concise concrete SD-friendly visual descriptions, distinct voice presets, and consistent appearances across scenes."
+    "withCast": "Cast (omit on scenic shots): {{castSummary}}.",
+    "empty": "Design 2-4 consistent characters with concise visual locks and distinct voices."
   }
 }

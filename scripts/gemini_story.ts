@@ -223,9 +223,9 @@ function sanitizeAndSave(raw: GeneratedStory, cfg: AppConfig, targetScenes: numb
     const basePreset = validVoices.has(c.voice?.speaker ?? "") ? c.voice.speaker : narrator;
     const baseCfg = cfg.tts.voices[basePreset]!;
     const framing =
-      c.framing === "face_hidden" || c.framing === "storybook_portrait" || c.framing === "scenic_object"
+      c.framing === "storybook_portrait" || c.framing === "scenic_object" || c.framing === "face_hidden"
         ? c.framing
-        : "scenic_object";
+        : "storybook_portrait";
     castObj[id] = {
       id,
       name: (c.name || id).trim(),
@@ -256,15 +256,7 @@ function sanitizeAndSave(raw: GeneratedStory, cfg: AppConfig, targetScenes: numb
           .slice(0, 1)
       : [];
 
-    const charMember = chars[0] ? castObj[chars[0]] : undefined;
-    let view: (typeof VIEWS)[number] = VIEWS.includes(s.view) ? s.view : "scenic";
-    if (!charMember) {
-      view = "scenic";
-    } else if (charMember.framing === "face_hidden" && view === "scenic") {
-      view = (["back", "over_shoulder", "side_hoodie", "top"] as const)[idx % 4]!;
-    } else if (charMember.framing !== "face_hidden") {
-      view = "scenic";
-    }
+    const view: (typeof VIEWS)[number] = "scenic";
 
     const rawSpeaker = slugify(String(s.speaker ?? "")).replace(/-/g, "_");
     const speaker =
@@ -361,7 +353,7 @@ Design a story-specific cast (2-4 characters) tailored to THIS tale. For each ch
 - "id": lowercase snake_case
 - "name": character name
 - "species": concrete noun (e.g. "orange tabby kitten", "tiny wooden toy boat", "little girl", "red robin", "golden puppy")
-- "framing": "face_hidden" (for animals seen from back/side/top/over_shoulder), "storybook_portrait" (for kids/humans), or "scenic_object" (for natural elements/objects)
+- "framing": "storybook_portrait" (for expressive characters/animals/kids), or "scenic_object" (for natural elements/objects)
 - "visual_lock": concise 4-7 word CONCRETE appearance (e.g. "small tabby kitten, blue scarf")
 - "seed_base": integer like 6100, 6400, 6700
 - "voice": { "speaker": "<preset from list above>", "lengthScale": 1.05-1.22, "pitch": 0.92-1.16 } (keep narrator gentle & slow around scale 1.17-1.18; cute kid voices warm & sweet around pitch 1.10-1.16, scale 1.06-1.10; warm elders around pitch 0.92-0.96, scale 1.18-1.22)

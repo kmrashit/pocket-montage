@@ -25,7 +25,7 @@ Voice, tone & audio:
 
 Framing:
 - MAX 1 id in "characters" per scene (alternate characters across scenes for groups).
-- Animals: view="back"|"top"|"side_hoodie"|"over_shoulder". Friends/weather/fruits/scenic: view="scenic".
+- Set view="scenic" for all scenes and let visual_prompt pick the best natural camera angle (front, 3/4, close-up, wide, side, or back only when the story calls for it). Show expressive cute faces freely!
 
 visual_prompt (2 short natural lines, <=32 words total, NO character names, NO underscores, NO hoodie/cloak for animals, positive quality words only):
 - Line 1: distance + view + placement + gaze + cute rounded proportions/tiny charming prop/color + adorable action.
