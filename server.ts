@@ -11,7 +11,7 @@ import {
   type CharacterFraming,
   type CharacterGroup,
 } from "./prompts.ts";
-import { generateRemoteImage, normalizeWorkerUrl, probeAllWorkers, probeWorker, type SdWorkerConfig } from "./workers.ts";
+import { generateRemoteImage, getWorkerProgress, normalizeWorkerUrl, probeAllWorkers, probeWorker, type SdWorkerConfig } from "./workers.ts";
 
 const PORT = Number(process.env.PM_PORT ?? 3456);
 const HOST = process.env.PM_HOST ?? "0.0.0.0";
@@ -1310,17 +1310,33 @@ const server = Bun.serve({
         };
         activeJob = jobRef;
 
-        const tick = setInterval(() => {
+        let polling = false;
+        const tick = setInterval(async () => {
           if (activeJob !== jobRef || jobRef.status !== "running") {
             clearInterval(tick);
             return;
           }
           const elapsed = Math.max(1, Math.round((Date.now() - startedAtMs) / 1000));
-          const ratio = Math.min(0.92, elapsed / estSec);
-          jobRef.progressPct = Math.max(8, Math.min(92, Math.round(8 + ratio * 84)));
-          jobRef.etaSec = Math.max(1, estSec - elapsed);
-          jobRef.message = `Offloading scene ${tag} to ${worker.name} (${elapsed}s / ~${estSec}s)...`;
-        }, 1000);
+          if (polling) return;
+          polling = true;
+          try {
+            const prog = await getWorkerProgress(worker.url, 1500);
+            if (activeJob !== jobRef || jobRef.status !== "running") return;
+            if (prog && prog.samplingSteps > 0) {
+              const pct = Math.max(5, Math.min(95, Math.round(prog.progress * 100)));
+              jobRef.progressPct = pct;
+              const stepEta = prog.progress > 0.05 && prog.progress < 1
+                ? Math.max(1, Math.round((elapsed / prog.progress) - elapsed))
+                : undefined;
+              jobRef.etaSec = prog.etaRelativeSec > 0 ? Math.round(prog.etaRelativeSec) : stepEta;
+              jobRef.message = `${worker.name} · scene ${tag} · step ${prog.samplingStep}/${prog.samplingSteps} (${elapsed}s)`;
+            } else {
+              jobRef.message = `${worker.name} · scene ${tag} · starting/loading (${elapsed}s)...`;
+            }
+          } finally {
+            polling = false;
+          }
+        }, 1500);
 
         (async () => {
           try {

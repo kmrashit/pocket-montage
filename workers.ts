@@ -106,6 +106,43 @@ export async function probeAllWorkers(
   return Promise.all(workers.map((w) => probeWorker(w, timeoutMs)));
 }
 
+export interface SdWorkerProgress {
+  progress: number;
+  samplingStep: number;
+  samplingSteps: number;
+  etaRelativeSec: number;
+  job: string;
+}
+
+export async function getWorkerProgress(
+  workerUrl: string,
+  timeoutMs = 1500,
+): Promise<SdWorkerProgress | null> {
+  try {
+    const baseUrl = normalizeWorkerUrl(workerUrl);
+    const res = await fetch(`${baseUrl}/sdapi/v1/progress`, {
+      method: "GET",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => null)) as {
+      progress?: number;
+      eta_relative?: number;
+      state?: { job?: string; sampling_step?: number; sampling_steps?: number };
+    } | null;
+    if (!data) return null;
+    return {
+      progress: typeof data.progress === "number" ? Math.max(0, Math.min(1, data.progress)) : 0,
+      samplingStep: data.state?.sampling_step ?? 0,
+      samplingSteps: data.state?.sampling_steps ?? 0,
+      etaRelativeSec: typeof data.eta_relative === "number" && data.eta_relative > 0 ? data.eta_relative : 0,
+      job: data.state?.job ?? "",
+    };
+  } catch {
+    return null;
+  }
+}
+
 function mapSamplerName(method?: string): string {
   const m = (method ?? "lcm").trim().toLowerCase();
   if (m === "lcm") return "LCM";
