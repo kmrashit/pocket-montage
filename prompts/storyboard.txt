@@ -18,7 +18,7 @@ Voice & audio:
 {{durationRule}}
 - 1-2 warm read-aloud sentences per scene (14-22 words). Pick "speaker" intentionally: "narrator_f" (warm/day/magic) or "narrator_m" (bedtime/epic/wise) for narration, and the speaking character's exact cast id for dialogue.
 - Optional "sfx": ./assets/sfx/{page_flip,chime,pop,whoosh,sparkle,magic,jingle}.wav. Vary "motion" across neighbors.
-- Fill "attributes" concisely (3-6 words): "art_style" (2d watercolor picture book), "palette" (3 colors, no underscores), "setting".
+- Fill "attributes" concisely (3-6 words): "art_style" (3d stylized animated storybook), "palette" (3 colors, no underscores), "setting".
 
 {{castRule}}
 
@@ -28,6 +28,6 @@ Framing:
 
 visual_prompt (2 short natural lines, <=32 words total, NO character names, NO underscores, NO hoodie/cloak for animals, positive quality words only):
 - Line 1: distance + view + placement + gaze + signature prop/color + action.
-- Line 2: foreground/background depth, crisp hand-painted watercolor lighting, pastel colors, time of day.
+- Line 2: foreground/background depth, soft volumetric 3d lighting, smooth matte textures, bright warm colors, time of day.
 
 Story: {{storyPrompt}}
