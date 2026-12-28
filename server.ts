@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
 import { basename, extname, join, resolve } from "path";
 import {
+  buildNarrationVisualContext,
   formatVisualPromptForSd,
   loadAutoStorySeeds,
   loadImagePrompts,
@@ -1267,6 +1268,9 @@ const server = Bun.serve({
         if (members.length > 0 && members[0]?.visual_lock?.trim()) {
           promptParts.push(members[0].visual_lock.trim());
         }
+        const narrText = (scene as { narration?: string }).narration ?? "";
+        const narrCue = narrText ? buildNarrationVisualContext(narrText, promptParts.join(" ")) : "";
+        if (narrCue) promptParts.push(narrCue);
         if (attrs?.palette?.trim()) promptParts.push(attrs.palette.replace(/_/g, " ").trim());
 
         const tag = String(sceneId).padStart(2, "0");

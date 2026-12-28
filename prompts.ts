@@ -147,6 +147,34 @@ export function formatVisualPromptForSd(raw: string): string {
     .join(", ");
 }
 
+const NARRATION_NOISE_RE =
+  /\b(can you spot|let'?s count|what should we try|don'?t worry|oh no|whoa|hooray|whoosh|phew|aha|remember|ready to|three two one|one two three|hello|thank you|thanks for|good morning|happy new year|wait a second|hold on)\b/gi;
+
+export function buildNarrationVisualContext(narration: string, existingVisualPrompt = ""): string {
+  const cleaned = narration
+    .replace(/["'“”‘’!?—–]+/g, " ")
+    .replace(NARRATION_NOISE_RE, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  const existing = existingVisualPrompt.toLowerCase();
+  const stop = new Set([
+    "the", "and", "for", "with", "that", "this", "from", "into", "onto", "over", "under", "about",
+    "your", "our", "their", "his", "her", "its", "they", "them", "she", "him", "you", "are", "was",
+    "were", "will", "would", "could", "should", "have", "has", "had", "not", "but", "all", "one",
+    "two", "three", "four", "how", "what", "when", "where", "why", "who", "very", "just", "now",
+    "then", "soon", "here", "there", "look", "looks", "see", "saw", "felt", "feel", "made", "make",
+    "said", "says", "like", "even", "still", "also", "back", "away", "right", "left", "down", "out",
+  ]);
+  const words = cleaned
+    .split(/\s+/)
+    .map((w) => w.replace(/[^a-zA-Z0-9-]/g, ""))
+    .filter((w) => w.length >= 3 && !stop.has(w.toLowerCase()));
+  const missing = Array.from(new Set(words.filter((w) => !existing.includes(w.toLowerCase()))));
+  if (missing.length === 0) return "";
+  return missing.slice(0, 12).join(" ");
+}
+
 export function detectCharacterGroup(storyPrompt: string, theme: string, explicitGroup?: string): CharacterGroup {
   if (explicitGroup === "animals" || explicitGroup === "weather" || explicitGroup === "fruits" || explicitGroup === "friends") {
     return explicitGroup;

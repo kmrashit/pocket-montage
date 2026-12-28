@@ -1,6 +1,7 @@
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
 import { basename, join } from "path";
 import {
+  buildNarrationVisualContext,
   buildStoryboardPrompt,
   formatVisualPromptForSd,
   loadImagePrompts,
@@ -550,15 +551,19 @@ function buildImagePrompt(
     if (typeof primary.seed_base === "number") seedBase = primary.seed_base + scene.id * 10;
   }
 
-  // Keep prompt safely inside SD 1.5 CLIP's ~77-token window without stripping repeated
-  // gender words ("girl"/"boy") across distinct characters in multi-person scenes.
+  // Append missing concrete nouns/props from narration so spoken items (e.g. "table")
+  // always appear visually without triggering speech bubbles or punctuation noise.
+  const narrCue = scene.narration ? buildNarrationVisualContext(scene.narration, parts.join(" ")) : "";
+  if (narrCue) parts.push(narrCue);
+
+  // Keep prompt focused while leaving room for SDXL-Lightning's dual CLIP encoders.
   const chunks = parts
     .filter(Boolean)
     .flatMap((p) => p.split(",").map((s) => s.trim()).filter(Boolean));
   const kept: string[] = [];
   const seenExact = new Set<string>();
   let wordCount = 0;
-  const maxWords = 62;
+  const maxWords = 80;
   for (const chunk of chunks) {
     const key = chunk.toLowerCase();
     if (chunk.includes(" ") && seenExact.has(key)) continue;

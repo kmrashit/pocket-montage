@@ -13,6 +13,7 @@ Scene connectivity, depth & placement (STRICT):
 - Every scene shows clear 3-layer depth: foreground prop/grass, midground hero, background landmark/horizon.
 - State exact character placement + orientation + gaze ("left/right/center, far/near, facing right, looking toward the bridge").
 - Repeat each character's signature accessory/color in Line 1 (e.g. "green scarf", "yellow umbrella", "coral sweater") so identity never drifts.
+- Mirror EVERY concrete prop or place mentioned in "narration" inside "visual_prompt" (e.g. if narration mentions a "table", "bridge", or "cup", include it explicitly).
 
 Voice & audio:
 {{durationRule}}
