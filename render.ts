@@ -477,11 +477,21 @@ function resolveVoice(
   return { name: cfg.tts.defaultVoice, voice: fallback };
 }
 
+function hashSeed(text: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) % 800000;
+}
+
 function buildImagePrompt(
   cfg: Config,
   scene: Scene,
   cast: Record<string, CastMember>,
   attributes?: StoryAttributes,
+  storyTitle?: string,
 ): { prompt: string; negative: string; seedBase: number } {
   const imgPrompts = loadImagePrompts(cfg.image.stylePrefix ?? "", cfg.image.negativePrompt ?? "");
   const parts: string[] = [];
@@ -490,6 +500,7 @@ function buildImagePrompt(
     ? rawStyle
     : imgPrompts.stylePrefix || rawStyle;
   if (artStyle) parts.push(artStyle);
+  parts.push("single continuous scene");
 
   const negParts: string[] = [];
   if (imgPrompts.negativePrompt) negParts.push(imgPrompts.negativePrompt);
@@ -504,7 +515,8 @@ function buildImagePrompt(
       sceneVisual,
     );
 
-  let seedBase = cfg.image.seedBase + scene.id * 100;
+  const storySalt = storyTitle ? hashSeed(storyTitle) : 0;
+  let seedBase = cfg.image.seedBase + storySalt + scene.id * 977;
   const charKeys = scene.characters ?? [];
   const members = charKeys.map((k) => cast[k.toLowerCase()]).filter((m): m is CastMember => Boolean(m));
   if (members.length > 0) {
@@ -824,7 +836,7 @@ async function main(): Promise<void> {
     try {
       const prev = JSON.parse(readFileSync(paths.statePath, "utf-8")) as Partial<RenderState>;
       const isResume = !Bun.argv.includes("--regen-images") && !getFlagValue("--prompt");
-      if (isResume && (prev.status === "paused" || prev.status === "running")) {
+      if (isResume && (prev.status === "paused" || prev.status === "running" || prev.status === "error")) {
         if (typeof prev.elapsedSec === "number" && prev.elapsedSec > 0) {
           prevElapsedSec = prev.elapsedSec;
         } else if (prev.startedAt && prev.updatedAt) {
@@ -960,14 +972,16 @@ async function main(): Promise<void> {
             console.warn(`[SKIP] Scene ${tag}: missing TTS model ${voice.model}`);
             continue;
           }
-          const pitch = voice.pitch ?? 1.0;
+          const rawPitch = voice.pitch ?? 1.0;
+          // Clamp pitch to avoid harsh/whiny rubberband artifacts on extreme legacy values
+          const pitch = Math.max(0.88, Math.min(1.18, rawPitch));
           state.currentScene = scene.id;
           state.stage = "tts";
           state.progressPct = Math.round(((idx + 0.5) / totalScenes) * 10);
           state.message = `Synthesizing voice for scene ${tag} (${idx + 1}/${totalScenes}, ${name})...`;
           writeState(paths.statePath, state);
-          console.log(`\n[TTS] Synthesizing scene ${tag} (voice=${name}, scale=${voice.lengthScale}, pitch=${pitch})...`);
-          const rawWav = Math.abs(pitch - 1.0) > 0.01 ? `${wavPath}.raw.wav` : wavPath;
+          console.log(`\n[TTS] Synthesizing scene ${tag} (voice=${name}, scale=${voice.lengthScale}, pitch=${pitch.toFixed(2)})...`);
+          const rawWav = `${wavPath}.raw.wav`;
           const ttsText = normalizeTtsText(scene.narration);
           const tts = await runCmd(
             [
@@ -982,15 +996,16 @@ async function main(): Promise<void> {
             ttsText,
           );
           if (!tts.ok) throw new Error(`piper failed on scene ${tag}: ${tts.stderr}`);
-          if (rawWav !== wavPath) {
-            // Use rubberband for clean artifact-free pitch shifting; shift formants gently
-            // for raised cute kid voices and preserve formants when deepening elder voices.
-            const formant = pitch > 1.0 ? "shifted" : "preserved";
-            const pitchFilter = `rubberband=pitch=${pitch.toFixed(3)}:formant=${formant},highpass=f=90`;
-            const pf = await runCmd(["ffmpeg", "-y", "-i", rawWav, "-af", pitchFilter, wavPath]);
-            try { await Bun.file(rawWav).delete(); } catch {}
-            if (!pf.ok) throw new Error(`ffmpeg pitch shift failed on scene ${tag}: ${pf.stderr}`);
-          }
+          // Use rubberband for clean pitch shifting with headroom, gentle brightness,
+          // and a limiter so Piper peaks never clip or sound dull/whiny.
+          const needsPitch = Math.abs(pitch - 1.0) > 0.01;
+          const formant = pitch > 1.0 ? "shifted" : "preserved";
+          const ttsFilter = needsPitch
+            ? `volume=0.88,rubberband=pitch=${pitch.toFixed(3)}:formant=${formant},highpass=f=85,treble=g=2.5:f=3200,alimiter=limit=0.92`
+            : `volume=0.88,highpass=f=85,treble=g=2.5:f=3200,alimiter=limit=0.92`;
+          const pf = await runCmd(["ffmpeg", "-y", "-i", rawWav, "-af", ttsFilter, wavPath]);
+          try { await Bun.file(rawWav).delete(); } catch {}
+          if (!pf.ok) throw new Error(`ffmpeg voice polish failed on scene ${tag}: ${pf.stderr}`);
           if (isPauseRequested(paths.pausePath)) {
             pauseAndExit(
               paths,
@@ -1027,7 +1042,7 @@ async function main(): Promise<void> {
           const scene = storyboard.scenes[idx]!;
           const tag = padId(scene.id);
           const imgPath = join(paths.scenesDir, `scene_${tag}.png`);
-          const { prompt: styledPrompt, negative, seedBase } = buildImagePrompt(cfg, scene, cast, storyboard.attributes);
+          const { prompt: styledPrompt, negative, seedBase } = buildImagePrompt(cfg, scene, cast, storyboard.attributes, storyboard.title);
           const { width: imgW, height: imgH } = resolveSceneImageSize(cfg, storyboard.resolution, scene.motion);
 
           if (isCandMode) {
@@ -1173,9 +1188,11 @@ async function main(): Promise<void> {
         const readyClipQueue: number[] = [];
         const queuedClipSet = new Set<number>();
         let doneClipJobs = 0;
+        const completedClipIds = new Set<number>();
         let activeClipTag: string | null = null;
         let imagesFinished = pendingJobs.length === 0;
         let pausedPipeline = false;
+        let pauseReason: string | null = null;
         let pipelineError: unknown = null;
 
         const enqueueClip = (sceneIdx: number) => {
@@ -1197,9 +1214,12 @@ async function main(): Promise<void> {
         let onlineWorkers: SdWorkerConfig[] = [];
         if (pendingJobs.length > 0) {
           if (configuredWorkers.length === 0) {
-            throw new Error(
-              `No remote SD workers configured. Add an sd-server host in UI -> Workers or config.json image.workers (needed for ${pendingJobs.length} pending image(s)).`,
+            pauseAndExit(
+              paths,
+              state,
+              `Paused — no remote SD workers configured (${pendingJobs.length} image(s) left). Add one in UI -> Workers and click Continue.`,
             );
+            return;
           }
 
           console.log(`\n[WORKERS] Probing ${configuredWorkers.length} remote SD worker(s)...`);
@@ -1215,9 +1235,12 @@ async function main(): Promise<void> {
           }
 
           if (onlineWorkers.length === 0) {
-            throw new Error(
-              `All configured remote SD workers are offline (${configuredWorkers.map((w) => w.url).join(", ")}). Start sd-server.exe on your laptop to render ${pendingJobs.length} pending image(s).`,
+            pauseAndExit(
+              paths,
+              state,
+              `Paused — remote SD worker(s) offline (${pendingJobs.length} image(s) left). Start sd-server.exe and click Continue.`,
             );
+            return;
           }
         }
 
@@ -1253,7 +1276,7 @@ async function main(): Promise<void> {
           const queue = [...pendingJobs];
 
           const runWorkerLoop = async (worker: SdWorkerConfig) => {
-            while (queue.length > 0 && !pipelineError) {
+            while (queue.length > 0 && !pipelineError && !pausedPipeline) {
               if (isPauseRequested(paths.pausePath)) {
                 pausedPipeline = true;
                 return;
@@ -1317,16 +1340,21 @@ async function main(): Promise<void> {
                 jobDone = true;
                 clearInterval(pollTimer);
                 activeRemoteInfo.delete(worker.id);
-                console.warn(`[REMOTE] ${worker.name} failed on ${label}: ${err instanceof Error ? err.message : String(err)}`);
+                const errMsg = err instanceof Error ? err.message : String(err);
+                console.warn(`[REMOTE] ${worker.name} failed on ${label}: ${errMsg}`);
+                if (isPauseRequested(paths.pausePath)) {
+                  pausedPipeline = true;
+                  pauseReason = `Paused cleanly after worker disconnected (img ${doneImgJobs}/${totalImgJobs}, clip ${doneClipJobs}/${totalScenes} ready). Click Continue to resume.`;
+                  return;
+                }
                 deadWorkers.add(worker.id);
                 const aliveOthers = onlineWorkers.some((w) => !deadWorkers.has(w.id));
                 if (aliveOthers) {
                   queue.unshift(job);
                 } else {
                   remoteFailedQueue.push(job, ...queue.splice(0));
-                  pipelineError = new Error(
-                    `Remote SD worker(s) failed with ${remoteFailedQueue.length} remaining image(s). Check your laptop sd-server and resume to continue.`,
-                  );
+                  pausedPipeline = true;
+                  pauseReason = `Paused — remote SD worker disconnected (${remoteFailedQueue.length} image(s) left). Click Continue when ready.`;
                 }
                 return;
               }
@@ -1358,8 +1386,12 @@ async function main(): Promise<void> {
             activeClipTag = tag;
             updatePipelineState();
             try {
-              await encodeOneClip(idx);
-              doneClipJobs++;
+              const encoded = await encodeOneClip(idx);
+              if (encoded) {
+                doneClipJobs++;
+                completedClipIds.add(storyboard.scenes[idx]!.id);
+                state.completedScenes = Array.from(completedClipIds).sort((a, b) => a - b);
+              }
             } catch (err) {
               pipelineError = err;
               return;
@@ -1373,11 +1405,11 @@ async function main(): Promise<void> {
         if (pendingJobs.length > 0 || overlapVfx) {
           await Promise.all([runRemoteLane(), runClipLane()]);
           if (pipelineError) throw pipelineError;
-          if (pausedPipeline) {
+          if (pausedPipeline || isPauseRequested(paths.pausePath)) {
             pauseAndExit(
               paths,
               state,
-              `Paused cleanly (img ${doneImgJobs}/${totalImgJobs}, clip ${doneClipJobs}/${totalScenes} ready). Click Continue to resume.`,
+              pauseReason ?? `Paused cleanly (img ${doneImgJobs}/${totalImgJobs}, clip ${doneClipJobs}/${totalScenes} ready). Click Continue to resume.`,
             );
             return;
           }

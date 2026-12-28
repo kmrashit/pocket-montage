@@ -182,6 +182,7 @@
       </div>
       <div class="row">
         <span class="badge idle" id="connBadge"><i class="dot" id="connDot"></i><span id="connText">Connecting</span></span>
+        <button class="btn btn-sm" id="btnResources" title="Hear voices, BGM, SFX &amp; browse prompts and models">Resources</button>
         <button class="btn btn-sm" id="btnWorkers" title="Manage remote SD worker laptops"><i class="dot" id="workersDot" style="display:inline-block;vertical-align:middle;margin-right:4px"></i><span id="workersBtnText">Workers</span></button>
         <button class="btn btn-sm" id="btnThemeToggle" title="Toggle day / night mode">☀ Day</button>
         <button class="btn btn-sm" id="btnRefresh">Refresh</button>
@@ -419,6 +420,25 @@
       <a class="btn btn-sm" id="imgModalDownload" href="#" download>Download PNG</a>
       <div class="row" id="imgModalActions"></div>
     </div>
+  </dialog>
+
+  <dialog id="resourcesModal" style="max-width:860px;width:95vw;max-height:88vh;overflow:auto">
+    <div class="row" style="justify-content:space-between;margin-bottom:8px">
+      <h3 style="margin:0;font-size:15px">Resources &amp; Audio Library</h3>
+      <div class="row">
+        <button class="btn btn-sm" type="button" id="btnRefreshResources">Refresh</button>
+        <button class="btn btn-sm" type="button" id="btnCloseResources">Close</button>
+      </div>
+    </div>
+    <div class="tabs" id="resTabs" style="margin-bottom:12px">
+      <button class="tab active" type="button" data-rtab="voices">Voices</button>
+      <button class="tab" type="button" data-rtab="bgm">BGM</button>
+      <button class="tab" type="button" data-rtab="sfx">SFX</button>
+      <button class="tab" type="button" data-rtab="themes">Themes</button>
+      <button class="tab" type="button" data-rtab="prompts">Prompts</button>
+      <button class="tab" type="button" data-rtab="models">Models</button>
+    </div>
+    <div id="resBody" class="muted" style="font-size:12.5px">Loading resources...</div>
   </dialog>
 
   <div class="toast" id="toast"></div>
@@ -711,7 +731,7 @@ function renderDetail() {
         <label class="chk"><input type="checkbox" id="runRegen" /> Regen images</label>
         <div class="row" style="justify-content:flex-end">
           <button class="btn btn-sm" id="btnMerge" ${anyRunning ? "disabled" : ""}>Merge Only</button>
-          <button class="btn btn-primary btn-sm" id="btnStart" ${anyRunning ? "disabled" : ""}>${status === "paused" ? "▶ Continue" : status === "done" ? "Build / Resume" : "Build Full Video"}</button>
+          <button class="btn btn-primary btn-sm" id="btnStart" ${anyRunning ? "disabled" : ""}>${(status === "paused" || status === "error") ? "▶ Continue" : status === "done" ? "Build / Resume" : "Build Full Video"}</button>
         </div>
       </div>
 
@@ -1495,6 +1515,201 @@ $("btnSaveWorkers").addEventListener("click", async () => {
   renderWorkersModal();
   updateWorkersBadge();
   toast(`Saved ${workersDraft.length} worker(s)`);
+});
+
+// Resources Explorer Modal (Voices, Samples, BGM, SFX, Themes, Prompts, Models)
+let resourcesData = null;
+let resTab = "voices";
+const resPreviewUrls = new Map();
+
+function stopOtherResourceAudio(activeEl) {
+  const modal = $("resourcesModal");
+  if (!modal) return;
+  modal.querySelectorAll("audio").forEach((el) => {
+    if (el !== activeEl && !el.paused) el.pause();
+  });
+}
+
+function wireResourceAudio() {
+  const modal = $("resourcesModal");
+  if (!modal) return;
+  modal.querySelectorAll("audio").forEach((el) => {
+    el.addEventListener("play", () => stopOtherResourceAudio(el));
+  });
+}
+
+async function loadResources() {
+  $("resBody").innerHTML = `<div class="muted" style="padding:14px">Loading resources...</div>`;
+  try {
+    const res = await fetch("/api/resources");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    resourcesData = await res.json();
+    renderResources();
+  } catch (err) {
+    $("resBody").innerHTML = `<div class="empty">Failed to load resources: ${esc(err.message || String(err))}</div>`;
+  }
+}
+
+async function previewVoice(voiceName, btn) {
+  const textEl = $("resVoiceText");
+  const text = textEl ? textEl.value.trim() : "";
+  const origLabel = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Generating...";
+  try {
+    const res = await fetch("/api/resources/preview-voice", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ voice: voiceName, text }),
+    });
+    const data = await res.json();
+    if (!res.ok) { toast(data.error || "Preview failed"); return; }
+    resPreviewUrls.set(voiceName, data.url);
+    renderResources();
+    const audioEl = $("resBody").querySelector(`audio[data-voice="${voiceName}"]`);
+    if (audioEl) {
+      stopOtherResourceAudio(audioEl);
+      audioEl.play().catch(() => {});
+    }
+  } catch (err) {
+    toast(`Preview error: ${err.message || String(err)}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = origLabel;
+  }
+}
+
+function renderResources() {
+  const d = resourcesData;
+  if (!d) return;
+  document.querySelectorAll("#resTabs .tab").forEach((t) => {
+    t.classList.toggle("active", t.dataset.rtab === resTab);
+  });
+  const body = $("resBody");
+  if (resTab === "voices") {
+    const samplesHtml = (d.samples || []).length
+      ? d.samples.map((s) => `
+        <div class="card" style="padding:10px">
+          <div class="row" style="justify-content:space-between;margin-bottom:4px">
+            <strong class="mono" style="font-size:12px">${esc(s.name)}</strong>
+            <span class="muted mono" style="font-size:11px">${fmtBytes(s.sizeBytes)}</span>
+          </div>
+          <audio controls preload="none" src="${esc(s.url)}"></audio>
+        </div>`).join("")
+      : `<div class="muted" style="font-size:12px">No saved sample files yet — click Preview on any voice below.</div>`;
+
+    const presetsHtml = (d.voices || []).map((v) => {
+      const pUrl = resPreviewUrls.get(v.name) || (d.samples || []).find((s) => s.name === `preview_${v.name}.wav`)?.url || "";
+      const clamped = Math.abs(v.pitch - v.effectivePitch) > 0.005;
+      return `
+        <div class="card" style="padding:10px">
+          <div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <div>
+              <strong class="mono" style="font-size:12.5px">${esc(v.name)}</strong>
+              ${v.isDefault ? `<span class="badge done" style="margin-left:6px">default</span>` : ""}
+              ${!v.exists ? `<span class="badge error" style="margin-left:6px">missing</span>` : ""}
+              <div class="muted mono" style="font-size:11px;margin-top:2px">
+                ${esc(v.modelFile)} · scale ${v.lengthScale} · pitch ${v.pitch}${clamped ? ` (clamped → ${v.effectivePitch})` : ""}
+              </div>
+            </div>
+            <button class="btn btn-sm" type="button" data-preview-voice="${esc(v.name)}" ${!v.exists ? "disabled" : ""}>▶ Preview</button>
+          </div>
+          ${pUrl ? `<audio controls preload="none" data-voice="${esc(v.name)}" src="${esc(pUrl)}"></audio>` : ""}
+        </div>`;
+    }).join("");
+
+    body.innerHTML = `
+      <div class="field" style="margin-bottom:10px">
+        <label>Preview Line (optional)</label>
+        <input class="input" id="resVoiceText" value="Once upon a cozy evening, tiny snowflakes twinkled softly over the sleepy village hill." />
+      </div>
+      <div class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;margin:10px 0 6px">Saved Voice Samples (${(d.samples || []).length})</div>
+      <div style="display:grid;gap:8px;margin-bottom:14px">${samplesHtml}</div>
+      <div class="muted" style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;margin:10px 0 6px">Voice Presets (${(d.voices || []).length})</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px">${presetsHtml}</div>
+    `;
+    body.querySelectorAll("[data-preview-voice]").forEach((btn) => {
+      btn.addEventListener("click", () => previewVoice(btn.dataset.previewVoice, btn));
+    });
+  } else if (resTab === "bgm") {
+    const usedBy = new Map();
+    for (const t of d.themes || []) {
+      if (t.bgm) usedBy.set(t.bgm, [...(usedBy.get(t.bgm) || []), t.name]);
+    }
+    body.innerHTML = (d.bgm || []).length
+      ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px">${d.bgm.map((b) => `
+          <div class="card" style="padding:10px">
+            <div class="row" style="justify-content:space-between;margin-bottom:4px">
+              <strong class="mono" style="font-size:12.5px">${esc(b.name)}</strong>
+              <span class="muted mono" style="font-size:11px">${fmtBytes(b.sizeBytes)}</span>
+            </div>
+            ${usedBy.get(b.name) ? `<div class="muted" style="font-size:11px">theme: ${esc(usedBy.get(b.name).join(", "))}</div>` : ""}
+            <audio controls preload="none" src="${esc(b.url)}"></audio>
+          </div>`).join("")}</div>`
+      : `<div class="empty">No BGM files found in assets/bgm/</div>`;
+  } else if (resTab === "sfx") {
+    body.innerHTML = (d.sfx || []).length
+      ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px">${d.sfx.map((s) => `
+          <div class="card" style="padding:10px">
+            <div class="row" style="justify-content:space-between;margin-bottom:4px">
+              <strong class="mono" style="font-size:12.5px">${esc(s.name)}</strong>
+              <span class="muted mono" style="font-size:11px">${fmtBytes(s.sizeBytes)}</span>
+            </div>
+            <audio controls preload="none" src="${esc(s.url)}"></audio>
+          </div>`).join("")}</div>`
+      : `<div class="empty">No SFX files found in assets/sfx/</div>`;
+  } else if (resTab === "themes") {
+    body.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:8px">${(d.themes || []).map((t) => `
+      <div class="card" style="padding:10px">
+        <div class="row" style="justify-content:space-between;margin-bottom:4px">
+          <strong style="font-size:13px">${esc(t.name)}</strong>
+          <span class="muted mono" style="font-size:11px">${esc(t.bgm || "none")}</span>
+        </div>
+        <div class="muted mono" style="font-size:11px">vol ${t.bgmVolume ?? "-"} · sat ${t.saturation ?? "-"} · con ${t.contrast ?? "-"} · bri ${t.brightness ?? 0}</div>
+        ${t.bgmUrl ? `<audio controls preload="none" src="${esc(t.bgmUrl)}"></audio>` : ""}
+      </div>`).join("")}</div>`;
+  } else if (resTab === "prompts") {
+    body.innerHTML = (d.prompts || []).map((p) => `
+      <div class="card" style="padding:10px;margin-bottom:8px">
+        <div class="row" style="justify-content:space-between;margin-bottom:4px">
+          <strong class="mono" style="font-size:12px">${esc(p.path)}</strong>
+          <span class="muted mono" style="font-size:11px">${fmtBytes(p.sizeBytes)}</span>
+        </div>
+        <pre class="log" style="max-height:220px;margin-top:4px">${esc(p.content)}</pre>
+      </div>`).join("");
+  } else if (resTab === "models") {
+    const groupHtml = (title, items) => `
+      <div class="card" style="padding:10px;margin-bottom:8px">
+        <strong style="font-size:12.5px">${esc(title)}</strong>
+        <div style="margin-top:6px;display:flex;flex-direction:column;gap:4px">
+          ${(items || []).length ? items.map((m) => `<div class="row" style="justify-content:space-between;font-size:12px"><span class="mono">${esc(m.name)}</span><span class="muted mono">${fmtBytes(m.sizeBytes)}</span></div>`).join("") : `<div class="muted" style="font-size:11.5px">None</div>`}
+        </div>
+      </div>`;
+    const vc = d.videoConfig || {};
+    body.innerHTML =
+      groupHtml("TTS Voices (models/tts/)", d.models?.tts) +
+      groupHtml("Local LLM (models/llm/)", d.models?.llm) +
+      groupHtml("Local SD Models (models/img/)", d.models?.img) +
+      `<div class="card" style="padding:10px"><strong style="font-size:12.5px">Audio &amp; Video Defaults (config.json)</strong><div class="muted mono" style="font-size:11px;margin-top:4px">narrationPadSec=${vc.narrationPadSec ?? "-"}s · bgmVolume=${vc.bgmVolume ?? "-"} · sfxVolume=${vc.sfxVolume ?? "-"} · sat=${vc.saturation ?? "-"} · crf=${vc.crf ?? "-"} · preset=${vc.preset ?? "-"}</div></div>`;
+  }
+  wireResourceAudio();
+}
+
+$("btnResources").addEventListener("click", () => {
+  $("resourcesModal").showModal();
+  loadResources();
+});
+$("btnRefreshResources").addEventListener("click", loadResources);
+$("btnCloseResources").addEventListener("click", () => {
+  stopOtherResourceAudio(null);
+  $("resourcesModal").close();
+});
+$("resourcesModal").addEventListener("close", () => stopOtherResourceAudio(null));
+document.querySelectorAll("#resTabs .tab").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    resTab = btn.dataset.rtab;
+    renderResources();
+  });
 });
 
 fetchStories();

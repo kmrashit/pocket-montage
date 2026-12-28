@@ -15,11 +15,11 @@ Scene connectivity, depth & placement (STRICT):
 - Repeat each character's signature accessory/color in Line 1 (e.g. "green scarf", "yellow umbrella", "coral sweater") so identity never drifts.
 - Mirror EVERY concrete prop or place mentioned in "narration" inside "visual_prompt" (e.g. if narration mentions a "table", "bridge", or "cup", include it explicitly).
 
-Voice & audio:
+Voice, tone & audio:
 {{durationRule}}
-- 1-2 warm read-aloud sentences per scene (14-22 words). Pick "speaker" intentionally: "narrator_f" (warm/day/magic) or "narrator_m" (bedtime/epic/wise) for narration, and the speaking character's exact cast id for dialogue.
-- Optional "sfx": ./assets/sfx/{page_flip,chime,pop,whoosh,sparkle,magic,jingle}.wav. Vary "motion" across neighbors.
-- Fill "attributes" concisely (3-6 words): "art_style" (3d stylized animated storybook), "palette" (3 colors, no underscores), "setting".
+- Use sweet, cuddly, toddler-friendly words, gentle cheerful pacing, and adorable expressions (tiny smiles, cozy hugs, bouncy steps, twinkling giggles). Pick "speaker" intentionally: "narrator_f" (warm/day/magic) or "narrator_m" (bedtime/epic/wise) for narration, and the speaking character's exact cast id for dialogue.
+- Sprinkle cute optional "sfx": ./assets/sfx/{page_flip,chime,pop,whoosh,sparkle,magic,jingle}.wav. Vary "motion" across neighbors.
+- Fill "attributes" concisely (3-6 words): "art_style" (adorable 3d stylized storybook), "palette" (3 cozy pastel colors, no underscores), "setting".
 
 {{castRule}}
 
@@ -28,7 +28,7 @@ Framing:
 - Animals: view="back"|"top"|"side_hoodie"|"over_shoulder". Friends/weather/fruits/scenic: view="scenic".
 
 visual_prompt (2 short natural lines, <=32 words total, NO character names, NO underscores, NO hoodie/cloak for animals, positive quality words only):
-- Line 1: distance + view + placement + gaze + signature prop/color + action.
-- Line 2: foreground/background depth, soft volumetric 3d lighting, smooth matte textures, bright warm colors, time of day.
+- Line 1: distance + view + placement + gaze + cute rounded proportions/tiny charming prop/color + adorable action.
+- Line 2: foreground/background depth, soft cozy pastel glow, plush smooth matte 3d textures, sparkling charming details, time of day.
 
 Story: {{storyPrompt}}

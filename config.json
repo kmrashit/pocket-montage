@@ -27,68 +27,68 @@
     "voices": {
       "narrator": {
         "model": "./models/tts/en_US-lessac-medium.onnx",
-        "lengthScale": 1.08,
-        "pitch": 1.0
+        "lengthScale": 1.18,
+        "pitch": 1.02
       },
       "narrator_f": {
         "model": "./models/tts/en_US-lessac-medium.onnx",
-        "lengthScale": 1.08,
-        "pitch": 1.02
+        "lengthScale": 1.18,
+        "pitch": 1.03
       },
       "narrator_m": {
         "model": "./models/tts/en_US-ryan-medium.onnx",
-        "lengthScale": 1.07,
-        "pitch": 0.98
+        "lengthScale": 1.17,
+        "pitch": 0.99
       },
       "girl_1": {
         "model": "./models/tts/en_GB-alba-medium.onnx",
-        "lengthScale": 1.02,
-        "pitch": 1.16
+        "lengthScale": 1.08,
+        "pitch": 1.12
       },
       "girl_2": {
         "model": "./models/tts/en_GB-jenny_dioco-medium.onnx",
-        "lengthScale": 1.01,
-        "pitch": 1.2
+        "lengthScale": 1.08,
+        "pitch": 1.14
       },
       "boy_1": {
         "model": "./models/tts/en_US-lessac-medium.onnx",
-        "lengthScale": 1.0,
-        "pitch": 1.18
+        "lengthScale": 1.07,
+        "pitch": 1.12
       },
       "boy_2": {
         "model": "./models/tts/en_GB-alba-medium.onnx",
-        "lengthScale": 1.03,
-        "pitch": 1.12
+        "lengthScale": 1.08,
+        "pitch": 1.1
       },
       "kid_tiny": {
         "model": "./models/tts/en_GB-jenny_dioco-medium.onnx",
-        "lengthScale": 1.03,
-        "pitch": 1.24
+        "lengthScale": 1.08,
+        "pitch": 1.16
       },
       "boy_young": {
         "model": "./models/tts/en_US-ryan-medium.onnx",
-        "lengthScale": 0.99,
-        "pitch": 1.14
+        "lengthScale": 1.07,
+        "pitch": 1.1
       },
       "elder_m": {
         "model": "./models/tts/en_US-ryan-medium.onnx",
-        "lengthScale": 1.14,
-        "pitch": 0.9
+        "lengthScale": 1.22,
+        "pitch": 0.92
       },
       "elder_f": {
         "model": "./models/tts/en_US-lessac-medium.onnx",
-        "lengthScale": 1.14,
-        "pitch": 0.94
+        "lengthScale": 1.22,
+        "pitch": 0.95
       },
       "calm_f": {
         "model": "./models/tts/en_GB-jenny_dioco-medium.onnx",
-        "lengthScale": 1.08,
-        "pitch": 1.05
+        "lengthScale": 1.15,
+        "pitch": 1.06
       },
       "cheerful_f": {
         "model": "./models/tts/en_GB-alba-medium.onnx",
-        "lengthScale": 0.99,
-        "pitch": 1.1
+        "lengthScale": 1.06,
+        "pitch": 1.08
       }
     }
   },
@@ -137,7 +137,7 @@
     "sfxVolume": 0.35,
     "bgmFadeSec": 0.8,
     "sceneFadeSec": 0.25,
-    "narrationPadSec": 0.45,
+    "narrationPadSec": 0.55,
     "loudnorm": true,
     "burnCaptions": false,
     "generateMetadata": true

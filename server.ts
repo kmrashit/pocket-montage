@@ -441,27 +441,7 @@ function mimeFor(path: string): string {
   }
 }
 
-function serveStoryFile(req: Request, slug: string, relPath: string): Response {
-  const baseDir = resolve(STORIES_DIR, slug);
-  const target = resolve(baseDir, relPath);
-  if (!target.startsWith(baseDir + "/") || !existsSync(target) || !statSync(target).isFile()) {
-    return new Response("Not found", { status: 404 });
-  }
-  const url = new URL(req.url);
-  const download = url.searchParams.get("download") === "1";
-
-  if (!download && url.searchParams.get("vtt") === "1" && extname(target).toLowerCase() === ".srt") {
-    const srt = readFileSync(target, "utf-8").replace(/\r\n/g, "\n");
-    const vtt = "WEBVTT\n\n" + srt.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2");
-    return new Response(vtt, {
-      status: 200,
-      headers: {
-        "Content-Type": "text/vtt; charset=utf-8",
-        "Cache-Control": "no-cache",
-      },
-    });
-  }
-
+function serveFileWithRange(req: Request, target: string, download = false): Response {
   const file = Bun.file(target);
   const total = file.size;
   const headers: Record<string, string> = {
@@ -489,6 +469,54 @@ function serveStoryFile(req: Request, slug: string, relPath: string): Response {
 
   headers["Content-Length"] = String(total);
   return new Response(file, { status: 200, headers });
+}
+
+function serveStoryFile(req: Request, slug: string, relPath: string): Response {
+  const baseDir = resolve(STORIES_DIR, slug);
+  const target = resolve(baseDir, relPath);
+  if (!target.startsWith(baseDir + "/") || !existsSync(target) || !statSync(target).isFile()) {
+    return new Response("Not found", { status: 404 });
+  }
+  const url = new URL(req.url);
+  const download = url.searchParams.get("download") === "1";
+
+  if (!download && url.searchParams.get("vtt") === "1" && extname(target).toLowerCase() === ".srt") {
+    const srt = readFileSync(target, "utf-8").replace(/\r\n/g, "\n");
+    const vtt = "WEBVTT\n\n" + srt.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2");
+    return new Response(vtt, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/vtt; charset=utf-8",
+        "Cache-Control": "no-cache",
+      },
+    });
+  }
+
+  return serveFileWithRange(req, target, download);
+}
+
+const LOCAL_VOICE_SAMPLES_DIR = join(ROOT, "local", "voice-samples");
+const SDCARD_VOICE_SAMPLES_DIR = "/mnt/sdcard/Movies/pocket-montage/voice-samples";
+let voicePreviewBusy = false;
+
+function listAudioDir(dir: string, urlPrefix: string): Array<{ name: string; sizeBytes: number; mtimeMs: number; url: string }> {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((f) => /\.(wav|mp3|ogg|m4a)$/i.test(f) && !f.startsWith("_raw"))
+    .sort()
+    .map((name) => {
+      const full = join(dir, name);
+      const st = statSync(full);
+      return { name, sizeBytes: st.size, mtimeMs: Math.round(st.mtimeMs), url: `${urlPrefix}/${encodeURIComponent(name)}?v=${Math.round(st.mtimeMs)}` };
+    });
+}
+
+function listModelDir(dir: string): Array<{ name: string; sizeBytes: number }> {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((f) => !f.startsWith(".") && statSync(join(dir, f)).isFile())
+    .sort()
+    .map((name) => ({ name, sizeBytes: statSync(join(dir, name)).size }));
 }
 
 function pipeLines(stream: ReadableStream<Uint8Array> | null, slug: string): void {
@@ -818,6 +846,170 @@ const server = Bun.serve({
     // Reusable animated animal characters API
     if (req.method === "GET" && path === "/api/characters") {
       return Response.json({ characters: Object.values(loadCastMap()) });
+    }
+
+    // Project resources explorer API (voices, samples, BGM, SFX, themes, prompts, models)
+    if (req.method === "GET" && path === "/api/resources") {
+      const cfg = readJson<{
+        bins?: { piper?: string };
+        tts?: { defaultVoice?: string; voices?: Record<string, { model: string; lengthScale: number; pitch?: number }> };
+        themes?: Record<string, { bgm?: string; bgmVolume?: number; saturation?: number; contrast?: number; brightness?: number }>;
+        video?: Record<string, unknown>;
+      }>(CONFIG_PATH) ?? {};
+
+      const voices = Object.entries(cfg.tts?.voices ?? {}).map(([name, v]) => {
+        const modelAbs = resolve(ROOT, v.model);
+        const exists = existsSync(modelAbs);
+        return {
+          name,
+          isDefault: name === cfg.tts?.defaultVoice,
+          model: v.model,
+          modelFile: basename(v.model),
+          exists,
+          sizeBytes: exists ? statSync(modelAbs).size : 0,
+          lengthScale: v.lengthScale,
+          pitch: v.pitch ?? 1.0,
+          effectivePitch: Number(Math.max(0.88, Math.min(1.18, v.pitch ?? 1.0)).toFixed(2)),
+        };
+      });
+
+      const sampleMap = new Map<string, { name: string; sizeBytes: number; mtimeMs: number; url: string }>();
+      for (const s of listAudioDir(SDCARD_VOICE_SAMPLES_DIR, "/api/resources/file/sample")) sampleMap.set(s.name, s);
+      for (const s of listAudioDir(LOCAL_VOICE_SAMPLES_DIR, "/api/resources/file/sample")) sampleMap.set(s.name, s);
+      const samples = Array.from(sampleMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+
+      const bgm = listAudioDir(join(ROOT, "assets", "bgm"), "/api/resources/file/bgm");
+      const sfx = listAudioDir(join(ROOT, "assets", "sfx"), "/api/resources/file/sfx");
+
+      const themes = Object.entries(cfg.themes ?? {}).map(([name, t]) => ({
+        name,
+        bgm: t.bgm ? basename(t.bgm) : null,
+        bgmUrl: t.bgm ? `/api/resources/file/bgm/${encodeURIComponent(basename(t.bgm))}` : null,
+        bgmVolume: t.bgmVolume ?? null,
+        saturation: t.saturation ?? null,
+        contrast: t.contrast ?? null,
+        brightness: t.brightness ?? 0,
+      }));
+
+      const promptRelPaths = [
+        "prompts/image/style.txt",
+        "prompts/image/defaults.json",
+        "prompts/image/views.json",
+        "prompts/storyboard.txt",
+      ];
+      const prompts = promptRelPaths
+        .filter((rel) => existsSync(join(ROOT, rel)))
+        .map((rel) => {
+          const content = readFileSync(join(ROOT, rel), "utf-8");
+          return { path: rel, sizeBytes: Buffer.byteLength(content, "utf-8"), content };
+        });
+
+      const models = {
+        tts: listModelDir(join(ROOT, "models", "tts")),
+        llm: listModelDir(join(ROOT, "models", "llm")),
+        img: listModelDir(join(ROOT, "models", "img")),
+      };
+
+      return Response.json({
+        voices,
+        samples,
+        bgm,
+        sfx,
+        themes,
+        prompts,
+        models,
+        videoConfig: cfg.video ?? {},
+      });
+    }
+
+    if ((req.method === "GET" || req.method === "HEAD") && path.startsWith("/api/resources/file/")) {
+      const m = path.match(/^\/api\/resources\/file\/(bgm|sfx|sample)\/([^/]+)$/);
+      if (!m) return new Response("Not found", { status: 404 });
+      const kind = m[1]!;
+      const fileName = decodeURIComponent(m[2]!);
+      if (fileName.includes("/") || fileName.includes("\\") || fileName.includes("..") || !/\.(wav|mp3|ogg|m4a)$/i.test(fileName)) {
+        return new Response("Invalid file", { status: 400 });
+      }
+      let target = "";
+      if (kind === "bgm") {
+        target = resolve(ROOT, "assets", "bgm", fileName);
+      } else if (kind === "sfx") {
+        target = resolve(ROOT, "assets", "sfx", fileName);
+      } else {
+        const localCandidate = resolve(LOCAL_VOICE_SAMPLES_DIR, fileName);
+        const sdCandidate = resolve(SDCARD_VOICE_SAMPLES_DIR, fileName);
+        target = existsSync(localCandidate) ? localCandidate : sdCandidate;
+      }
+      if (!existsSync(target) || !statSync(target).isFile()) {
+        return new Response("Not found", { status: 404 });
+      }
+      return serveFileWithRange(req, target, new URL(req.url).searchParams.get("download") === "1");
+    }
+
+    if (req.method === "POST" && path === "/api/resources/preview-voice") {
+      if (activeJob?.status === "running" && activeJob.kind === "render") {
+        return Response.json({ error: "Cannot preview voice while a render job is running (sequential inference)." }, { status: 409 });
+      }
+      if (voicePreviewBusy) {
+        return Response.json({ error: "Another voice preview is generating, please wait a second." }, { status: 409 });
+      }
+      const body = (await req.json().catch(() => ({}))) as { voice?: string; text?: string };
+      const voiceName = String(body.voice ?? "").trim();
+      const cfg = readJson<{
+        bins?: { piper?: string };
+        tts?: { voices?: Record<string, { model: string; lengthScale: number; pitch?: number }> };
+      }>(CONFIG_PATH);
+      const voiceCfg = cfg?.tts?.voices?.[voiceName];
+      if (!voiceCfg) {
+        return Response.json({ error: `Unknown voice preset: ${voiceName}` }, { status: 404 });
+      }
+      const modelAbs = resolve(ROOT, voiceCfg.model);
+      const piperBin = resolve(ROOT, cfg?.bins?.piper ?? "./bin/piper/piper");
+      if (!existsSync(modelAbs) || !existsSync(piperBin)) {
+        return Response.json({ error: `Voice model or piper binary missing for ${voiceName}` }, { status: 404 });
+      }
+      const sampleText = (typeof body.text === "string" && body.text.trim()
+        ? body.text.trim().slice(0, 220)
+        : "Once upon a cozy evening, tiny snowflakes twinkled softly over the sleepy village hill.");
+
+      voicePreviewBusy = true;
+      try {
+        mkdirSync(LOCAL_VOICE_SAMPLES_DIR, { recursive: true });
+        const safeName = voiceName.replace(/[^a-z0-9_-]/gi, "_");
+        const rawWav = join(LOCAL_VOICE_SAMPLES_DIR, `_raw_${safeName}.wav`);
+        const outFile = `preview_${safeName}.wav`;
+        const outWav = join(LOCAL_VOICE_SAMPLES_DIR, outFile);
+
+        const piper = Bun.spawnSync(
+          [piperBin, "--model", modelAbs, "--length_scale", String(voiceCfg.lengthScale), "--output_file", rawWav],
+          { cwd: ROOT, stdin: new TextEncoder().encode(sampleText + "\n") },
+        );
+        if (piper.exitCode !== 0) {
+          return Response.json({ error: `piper failed: ${piper.stderr.toString().slice(0, 200)}` }, { status: 500 });
+        }
+
+        const pitch = Math.max(0.88, Math.min(1.18, voiceCfg.pitch ?? 1.0));
+        const needsPitch = Math.abs(pitch - 1.0) > 0.01;
+        const formant = pitch > 1.0 ? "shifted" : "preserved";
+        const filter = needsPitch
+          ? `volume=0.88,rubberband=pitch=${pitch.toFixed(3)}:formant=${formant},highpass=f=85,treble=g=2.5:f=3200,alimiter=limit=0.92,aresample=44100`
+          : `volume=0.88,highpass=f=85,treble=g=2.5:f=3200,alimiter=limit=0.92,aresample=44100`;
+
+        const ff = Bun.spawnSync(["ffmpeg", "-y", "-i", rawWav, "-af", filter, "-ac", "1", outWav], { cwd: ROOT });
+        if (existsSync(rawWav)) rmSync(rawWav, { force: true });
+        if (ff.exitCode !== 0) {
+          return Response.json({ error: `ffmpeg polish failed: ${ff.stderr.toString().slice(0, 200)}` }, { status: 500 });
+        }
+        return Response.json({
+          ok: true,
+          voice: voiceName,
+          url: `/api/resources/file/sample/${encodeURIComponent(outFile)}?v=${Date.now()}`,
+          lengthScale: voiceCfg.lengthScale,
+          pitch,
+        });
+      } finally {
+        voicePreviewBusy = false;
+      }
     }
 
     // Remote SD workers API (list + live health probe)

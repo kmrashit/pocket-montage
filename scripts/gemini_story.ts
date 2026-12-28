@@ -235,8 +235,8 @@ function sanitizeAndSave(raw: GeneratedStory, cfg: AppConfig, targetScenes: numb
       seed_base: Number.isInteger(c.seed_base) && c.seed_base > 0 ? c.seed_base : 6100 + idx * 300,
       voice: {
         speaker: basePreset,
-        lengthScale: clamp(Number(c.voice?.lengthScale ?? baseCfg.lengthScale), 0.94, 1.18),
-        pitch: clamp(Number(c.voice?.pitch ?? baseCfg.pitch ?? 1.0), 0.86, 1.26),
+        lengthScale: clamp(Number(c.voice?.lengthScale ?? baseCfg.lengthScale), 1.02, 1.24),
+        pitch: clamp(Number(c.voice?.pitch ?? baseCfg.pitch ?? 1.0), 0.9, 1.18),
       },
     };
   });
@@ -311,7 +311,7 @@ function sanitizeAndSave(raw: GeneratedStory, cfg: AppConfig, targetScenes: numb
     fps: 30,
     theme,
     attributes: {
-      art_style: (raw.attributes?.art_style || "2d watercolor children's book illustration, crisp, clear, bright light").trim(),
+      art_style: (raw.attributes?.art_style || "adorable 3d stylized children's animated storybook movie still, cute rounded proportions, cozy warm glow").trim(),
       palette: (raw.attributes?.palette || "warm gold, soft teal, cream").replace(/_/g, " ").trim(),
       setting: (raw.attributes?.setting || "storybook meadow").replace(/_/g, " ").trim(),
     },
@@ -364,16 +364,16 @@ Design a story-specific cast (2-4 characters) tailored to THIS tale. For each ch
 - "framing": "face_hidden" (for animals seen from back/side/top/over_shoulder), "storybook_portrait" (for kids/humans), or "scenic_object" (for natural elements/objects)
 - "visual_lock": concise 4-7 word CONCRETE appearance (e.g. "small tabby kitten, blue scarf")
 - "seed_base": integer like 6100, 6400, 6700
-- "voice": { "speaker": "<preset from list above>", "lengthScale": 0.96-1.15, "pitch": 0.90-1.24 } (keep cute kid voices gentle & cute around pitch 1.12-1.22, scale 1.00-1.05; warm elders around pitch 0.90-0.96, scale 1.10-1.15)
+- "voice": { "speaker": "<preset from list above>", "lengthScale": 1.05-1.22, "pitch": 0.92-1.16 } (keep narrator gentle & slow around scale 1.17-1.18; cute kid voices warm & sweet around pitch 1.10-1.16, scale 1.06-1.10; warm elders around pitch 0.92-0.96, scale 1.18-1.22)
 
 Write EXACTLY ${targetScenes} cohesive scenes:
-- Narration: 1-2 crisp warm sentences, 12-17 words per scene. Include 2-3 kid prompts ("Can you spot it?", "Let's count: one, two, three!").
+- Narration: 1-2 sweet, gentle, unhurried read-aloud sentences, 11-16 words per scene with adorable cozy charm (tiny smiles, soft sparkles, cheerful wonder). Include 2-3 kid prompts ("Can you spot it?", "Let's count: one, two, three!").
 - NEVER use elongated spellings like "hmmmm", "shhh", "mmm", "brrr", "zzz" in narration (write "hmm", "hum", "hush", "aw", "burr" so TTS reads naturally).
 - Each scene sets "characters": ["id"] (MAX 1 id per scene, or omit for scenic-only shots) and "speaker": "narrator_f" | "narrator_m" | cast id.
-- "visual_prompt" MUST literally show what the narration says! STRICTLY 2 short lines (<=24 words total), NO underscores, NO character proper names, NO vague euphemisms ("curved golden fruit" is BAD; "cute yellow banana" is GOOD), positive descriptive words only:
-  - Line 1: shot distance + view + exact concrete subject + position + action matching narration.
-  - Line 2: lighting, key props, colors, time of day.
-- "sfx": optional from ./assets/sfx/{page_flip,chime,pop,whoosh,sparkle,magic,jingle}.wav.
+- "visual_prompt" MUST literally show what the narration says! STRICTLY 2 short lines (<=26 words total), NO underscores, NO character proper names, NO vague euphemisms ("curved golden fruit" is BAD; "cute round yellow banana" is GOOD), positive descriptive words only:
+  - Line 1: shot distance + view + exact cute subject with rounded proportions/tiny charming props + position + adorable action matching narration.
+  - Line 2: cozy pastel lighting, soft plush 3d matte textures, twinkling charming details, time of day.
+- "sfx": sprinkle cute sounds from ./assets/sfx/{page_flip,chime,pop,whoosh,sparkle,magic,jingle}.wav.
 - "motion": vary across neighboring scenes ("zoom_in" | "zoom_out" | "pan_left" | "pan_right").
 
 Return ONLY valid JSON:
@@ -384,7 +384,7 @@ Return ONLY valid JSON:
   "narrator": "narrator_f" | "narrator_m",
   "motive": "1-2 sentences",
   "moral": "1 warm sentence",
-  "attributes": { "art_style": "2d watercolor children's book illustration, crisp, clear, ...", "palette": "color 1, color 2, color 3", "setting": "4-7 word setting" },
+  "attributes": { "art_style": "adorable 3d stylized children's animated storybook movie still, cute rounded proportions, ...", "palette": "cozy color 1, pastel color 2, warm color 3", "setting": "4-7 word setting" },
   "cast": [ ... ],
   "scenes": [ { "id": 1, "speaker": "...", "characters": ["..."], "view": "...", "narration": "...", "visual_prompt": "Line 1.\\nLine 2.", "sfx": "...", "motion": "zoom_in", "duration_sec": 6 } ]
 }`;

@@ -1,6 +1,6 @@
 {
   "attributes": {
-    "art_style": "3d stylized cute children's animated movie still, warm daylight",
+    "art_style": "adorable 3d stylized children's animated storybook movie still, cute rounded proportions, cozy warm glow",
     "palette": "warm cream, sage green, soft gold",
     "setting": "peaceful sunlit woodland meadow",
     "outfit": "ginger fox kit, forest-green hoodie up, tan pack"
@@ -14,8 +14,8 @@
     "duration_sec": 4
   },
   "durationRules": {
-    "shorts": "YouTube Shorts limit: Keep total video duration strictly UNDER 175 seconds (< 3 minutes). For 15-25 interactive scenes, keep each scene crisp at 5-9s (14-22 words, 1-2 warm sentences) so visuals switch often.",
-    "landscape": "Keep total video duration natural and engaging with 6-10s per scene (18-28 words, 2 vivid sentences) across 15-25 interactive scenes."
+    "shorts": "YouTube Shorts limit: Keep total video duration strictly UNDER 175 seconds (< 3 minutes). For 15-25 interactive scenes, keep each scene sweet and unhurried at 5-9s (12-18 words, 1-2 gentle warm sentences) so young kids can follow easily.",
+    "landscape": "Keep total video duration cozy and unhurried with 6-10s per scene (16-24 words, 2 sweet vivid sentences) across 15-25 interactive scenes."
   },
   "castRules": {
     "withCast": "Use this story cast (max 1 character id per scene in \"characters\"; omit on scenic-only shots): {{castSummary}}.",
