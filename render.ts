@@ -10,7 +10,7 @@ import {
   type CharacterGroup,
 } from "./prompts.ts";
 import { sendBundleToTelegram } from "./telegram.ts";
-import { generateRemoteImage, probeAllWorkers, type SdWorkerConfig } from "./workers.ts";
+import { generateRemoteImage, getWorkerProgress, probeAllWorkers, type SdWorkerConfig } from "./workers.ts";
 
 type Motion = "zoom_in" | "zoom_out" | "pan_left" | "pan_right";
 const DEFAULT_CAST_PATH = "./characters/cast.json";
@@ -1041,6 +1041,155 @@ async function main(): Promise<void> {
           }
         }
 
+        // Helper: encode one scene's Ken Burns clip (strictly sequential on phone via caller)
+        const encodeOneClip = async (idx: number): Promise<boolean> => {
+          const scene = storyboard.scenes[idx]!;
+          const tag = padId(scene.id);
+          const imgPath = join(paths.scenesDir, `scene_${tag}.png`);
+          const wavPath = join(paths.audioDir, `scene_${tag}.wav`);
+          const clipPath = join(paths.scenesDir, `clip_${tag}.mp4`);
+          if (!existsSync(imgPath)) {
+            console.warn(`[SKIP] Scene ${tag}: no image at ${imgPath}.`);
+            return false;
+          }
+
+          const narrationDur = await getMediaDurationSec(wavPath);
+          const rawDuration = narrationDur ? narrationDur + cfg.video.narrationPadSec : scene.duration_sec;
+          const frames = Math.max(1, Math.ceil(rawDuration * storyboard.fps));
+          const duration = frames / storyboard.fps;
+          const durStr = duration.toFixed(6);
+
+          let isClipFresh =
+            existsSync(clipPath) &&
+            !forceImages &&
+            !rebuildClips &&
+            statSync(clipPath).mtimeMs >= statSync(imgPath).mtimeMs &&
+            (!existsSync(wavPath) || statSync(clipPath).mtimeMs >= statSync(wavPath).mtimeMs);
+
+          if (isClipFresh) {
+            const cachedVidDur = await getStreamDurationSec(clipPath, "v:0");
+            const cachedAudDur = await getStreamDurationSec(clipPath, "a:0");
+            if (
+              cachedVidDur === null ||
+              cachedAudDur === null ||
+              Math.abs(cachedVidDur - duration) > 0.1 ||
+              Math.abs(cachedAudDur - cachedVidDur) > 0.08
+            ) {
+              console.log(
+                `[VFX] Rebuilding clip ${tag} (timing mismatch: expected=${duration.toFixed(2)}s, v=${cachedVidDur?.toFixed(2) ?? "?"}s, a=${cachedAudDur?.toFixed(2) ?? "?"}s)`,
+              );
+              isClipFresh = false;
+            }
+          }
+
+          if (isClipFresh) {
+            return true;
+          }
+
+          const vf = buildVideoFilter(
+            scene.motion,
+            width,
+            height,
+            storyboard.fps,
+            frames,
+            cfg.video.zoomPreScale,
+            saturation,
+            contrast,
+            brightness,
+            duration,
+            sceneFadeSec,
+          );
+
+          console.log(`\n[VFX] Building clip ${tag} (${duration.toFixed(2)}s, ${frames}f, ${scene.motion}, sat=${saturation})...`);
+
+          const ffmpegArgs = ["-y", "-loop", "1", "-i", imgPath];
+          const hasWav = existsSync(wavPath);
+          const sfxPath = scene.sfx && existsSync(scene.sfx) ? scene.sfx : null;
+          if (hasWav) {
+            ffmpegArgs.push("-i", wavPath);
+          } else {
+            ffmpegArgs.push("-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100");
+          }
+          if (sfxPath) {
+            ffmpegArgs.push("-i", sfxPath);
+          }
+
+          const sfxVol = (cfg.video.sfxVolume ?? 0.55).toFixed(2);
+          const exactSamples = Math.max(1, Math.round(duration * 44100));
+          const padExpr = buildExactAudioFilter(duration, 44100);
+
+          if (sfxPath) {
+            ffmpegArgs.push(
+              "-filter_complex",
+              `[1:a]${padExpr}[vox];[2:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${sfxVol}[sfx];[vox][sfx]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,atrim=end_sample=${exactSamples},asetpts=PTS-STARTPTS[aout]`,
+              "-map",
+              "0:v",
+              "-map",
+              "[aout]",
+            );
+          } else {
+            ffmpegArgs.push("-af", padExpr);
+          }
+
+          ffmpegArgs.push(
+            "-vf",
+            vf,
+            "-frames:v",
+            String(frames),
+            "-t",
+            durStr,
+            "-r",
+            String(storyboard.fps),
+            "-fps_mode",
+            "cfr",
+            "-c:v",
+            "libx264",
+            "-preset",
+            cfg.video.preset,
+            "-crf",
+            String(cfg.video.crf),
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+            clipPath,
+          );
+
+          const ff = await runCmd(["ffmpeg", ...ffmpegArgs]);
+          if (!ff.ok) throw new Error(`ffmpeg failed on scene ${tag}: ${ff.stderr}`);
+          return true;
+        };
+
+        const overlapVfx = !candidatesOnly && !isCandMode;
+        const readyClipQueue: number[] = [];
+        const queuedClipSet = new Set<number>();
+        let doneClipJobs = 0;
+        let activeClipTag: string | null = null;
+        let imagesFinished = pendingJobs.length === 0;
+        let pausedPipeline = false;
+        let pipelineError: unknown = null;
+
+        const enqueueClip = (sceneIdx: number) => {
+          if (!overlapVfx || queuedClipSet.has(sceneIdx)) return;
+          queuedClipSet.add(sceneIdx);
+          readyClipQueue.push(sceneIdx);
+        };
+
+        if (overlapVfx) {
+          for (let idx = 0; idx < totalScenes; idx++) {
+            const tag = padId(storyboard.scenes[idx]!.id);
+            const imgPath = join(paths.scenesDir, `scene_${tag}.png`);
+            if (existsSync(imgPath) && !forceImages) {
+              enqueueClip(idx);
+            }
+          }
+        }
+
+        let onlineWorkers: SdWorkerConfig[] = [];
         if (pendingJobs.length > 0) {
           if (configuredWorkers.length === 0) {
             throw new Error(
@@ -1050,7 +1199,6 @@ async function main(): Promise<void> {
 
           console.log(`\n[WORKERS] Probing ${configuredWorkers.length} remote SD worker(s)...`);
           const statuses = await probeAllWorkers(configuredWorkers, 2500);
-          const onlineWorkers: SdWorkerConfig[] = [];
           for (const st of statuses) {
             if (st.online) {
               console.log(`[WORKERS] ONLINE  ${st.name} (${st.url}) — model=${st.model ?? "unknown"} (${st.latencyMs}ms)`);
@@ -1066,53 +1214,77 @@ async function main(): Promise<void> {
               `All configured remote SD workers are offline (${configuredWorkers.map((w) => w.url).join(", ")}). Start sd-server.exe on your laptop to render ${pendingJobs.length} pending image(s).`,
             );
           }
+        }
 
-          let sessionImgDone = 0;
-          let sessionImgSec = 0;
-          const EST_SEC_PER_IMG = 30;
-          const setImgEta = (parallelism = 1) => {
-            const remImgs = Math.max(0, totalImgJobs - doneImgJobs);
-            const avg = sessionImgDone > 0 ? sessionImgSec / sessionImgDone : EST_SEC_PER_IMG;
-            state.etaSec = Math.round((remImgs * avg) / Math.max(1, parallelism) + (candidatesOnly ? 0 : totalScenes * 6 + 15));
-            updateElapsed();
-          };
+        let sessionImgDone = 0;
+        let sessionImgSec = 0;
+        const EST_SEC_PER_IMG = 30;
+        const deadWorkers = new Set<string>();
+        const activeRemoteInfo = new Map<string, string>();
+        const remoteFailedQueue: ImgJob[] = [];
 
-          const remoteFailedQueue: ImgJob[] = [];
-          let pausedDuringRemote = false;
+        const updatePipelineState = () => {
+          const alive = Math.max(1, onlineWorkers.length - deadWorkers.size);
+          const remImgs = Math.max(0, totalImgJobs - doneImgJobs);
+          const avg = sessionImgDone > 0 ? sessionImgSec / sessionImgDone : EST_SEC_PER_IMG;
+          const imgPct = (doneImgJobs / totalImgJobs) * (overlapVfx ? 55 : 65);
+          const clipPct = overlapVfx ? (doneClipJobs / Math.max(1, totalScenes)) * 27 : 0;
+          state.stage = doneImgJobs < totalImgJobs ? "img" : "vfx";
+          state.progressPct = Math.min(92, Math.round(10 + imgPct + clipPct));
+          state.etaSec = Math.round((remImgs * avg) / alive + (overlapVfx ? Math.max(0, (totalScenes - doneClipJobs) * 2) : 0));
+          updateElapsed();
+          const parts: string[] = [];
+          if (activeRemoteInfo.size > 0) parts.push(`img ${doneImgJobs}/${totalImgJobs}: ${Array.from(activeRemoteInfo.values()).join(" · ")}`);
+          else if (doneImgJobs < totalImgJobs) parts.push(`img ${doneImgJobs}/${totalImgJobs}`);
+          if (overlapVfx) {
+            parts.push(activeClipTag ? `clip ${doneClipJobs}/${totalScenes} (encoding #${activeClipTag})` : `clip ${doneClipJobs}/${totalScenes}`);
+          }
+          state.message = parts.join(" | ") || `Processing (${doneImgJobs}/${totalImgJobs})`;
+          writeState(paths.statePath, state);
+        };
 
+        const runRemoteLane = async () => {
+          if (pendingJobs.length === 0) return;
           const queue = [...pendingJobs];
-          const deadWorkers = new Set<string>();
-          const activeNames = new Map<string, string>();
-          const updateRemoteState = (lastTag: string, lastWorker: string) => {
-            state.stage = "img";
-            state.progressPct = 10 + Math.round((doneImgJobs / totalImgJobs) * 65);
-            const alive = Math.max(1, onlineWorkers.length - deadWorkers.size);
-            setImgEta(alive);
-            const busy = Array.from(activeNames.values()).join(" · ");
-            state.message = busy
-              ? `Offloading (${doneImgJobs}/${totalImgJobs}) — ${busy}`
-              : `Offloaded scene ${lastTag} to ${lastWorker} (${doneImgJobs}/${totalImgJobs})`;
-            writeState(paths.statePath, state);
-          };
 
           const runWorkerLoop = async (worker: SdWorkerConfig) => {
-            while (queue.length > 0) {
+            while (queue.length > 0 && !pipelineError) {
               if (isPauseRequested(paths.pausePath)) {
-                pausedDuringRemote = true;
+                pausedPipeline = true;
                 return;
               }
               const job = queue.shift()!;
+              const sceneIdx = storyboard.scenes.findIndex((s) => s.id === job.scene.id);
               const label = job.candIdx ? `scene ${job.tag} c${job.candIdx}` : `scene ${job.tag}`;
-              activeNames.set(worker.id, `${worker.name}: ${label}`);
+              activeRemoteInfo.set(worker.id, `${worker.name} #${job.tag}`);
               state.currentScene = job.scene.id;
-              updateRemoteState(job.tag, worker.name);
+              updatePipelineState();
+
               const remoteSize = resolveSceneImageSize(cfg, storyboard.resolution, job.scene.motion, worker);
               const rSteps = worker.steps ?? cfg.image.steps;
               const rCfg = worker.cfgScale ?? cfg.image.cfgScale;
               const rSampler = worker.samplerName ?? cfg.image.samplingMethod;
               const rSched = worker.scheduler ?? cfg.image.scheduler;
               console.log(`\n[REMOTE] ${worker.name} (${worker.url}) -> ${label} (${remoteSize.width}x${remoteSize.height}, steps=${rSteps}, cfg=${rCfg}, ${rSampler}/${rSched}, seed=${job.seed})...`);
+
               const t0 = Date.now();
+              let polling = false;
+              let jobDone = false;
+              const pollTimer = setInterval(async () => {
+                if (jobDone || polling || pipelineError) return;
+                polling = true;
+                try {
+                  const prog = await getWorkerProgress(worker.url, 1500);
+                  if (!jobDone && prog && prog.samplingSteps > 0) {
+                    const secNow = Math.round((Date.now() - t0) / 1000);
+                    activeRemoteInfo.set(worker.id, `${worker.name} #${job.tag} step ${prog.samplingStep}/${prog.samplingSteps} (${secNow}s)`);
+                    updatePipelineState();
+                  }
+                } finally {
+                  polling = false;
+                }
+              }, 2000);
+
               try {
                 const png = await generateRemoteImage(worker.url, {
                   prompt: job.prompt,
@@ -1125,16 +1297,21 @@ async function main(): Promise<void> {
                   samplerName: rSampler,
                   scheduler: rSched,
                 });
+                jobDone = true;
+                clearInterval(pollTimer);
                 writeFileSync(job.outPath, png);
                 const sec = (Date.now() - t0) / 1000;
                 sessionImgSec += sec;
                 sessionImgDone++;
                 doneImgJobs++;
                 console.log(`[REMOTE] ${worker.name} finished ${label} in ${sec.toFixed(1)}s (${Math.round(png.byteLength / 1024)} KB)`);
-                activeNames.delete(worker.id);
-                updateRemoteState(job.tag, worker.name);
+                activeRemoteInfo.delete(worker.id);
+                if (sceneIdx >= 0) enqueueClip(sceneIdx);
+                updatePipelineState();
               } catch (err) {
-                activeNames.delete(worker.id);
+                jobDone = true;
+                clearInterval(pollTimer);
+                activeRemoteInfo.delete(worker.id);
                 console.warn(`[REMOTE] ${worker.name} failed on ${label}: ${err instanceof Error ? err.message : String(err)}`);
                 deadWorkers.add(worker.id);
                 const aliveOthers = onlineWorkers.some((w) => !deadWorkers.has(w.id));
@@ -1142,25 +1319,62 @@ async function main(): Promise<void> {
                   queue.unshift(job);
                 } else {
                   remoteFailedQueue.push(job, ...queue.splice(0));
+                  pipelineError = new Error(
+                    `Remote SD worker(s) failed with ${remoteFailedQueue.length} remaining image(s). Check your laptop sd-server and resume to continue.`,
+                  );
                 }
                 return;
               }
             }
           };
 
-          await Promise.all(onlineWorkers.map((w) => runWorkerLoop(w)));
-          if (pausedDuringRemote) {
+          try {
+            await Promise.all(onlineWorkers.map((w) => runWorkerLoop(w)));
+          } finally {
+            imagesFinished = true;
+          }
+        };
+
+        const runClipLane = async () => {
+          if (!overlapVfx) return;
+          while (!pipelineError) {
+            if (readyClipQueue.length === 0) {
+              if (imagesFinished || pausedPipeline) break;
+              await Bun.sleep(250);
+              continue;
+            }
+            if (isPauseRequested(paths.pausePath)) {
+              pausedPipeline = true;
+              break;
+            }
+            readyClipQueue.sort((a, b) => a - b);
+            const idx = readyClipQueue.shift()!;
+            const tag = padId(storyboard.scenes[idx]!.id);
+            activeClipTag = tag;
+            updatePipelineState();
+            try {
+              await encodeOneClip(idx);
+              doneClipJobs++;
+            } catch (err) {
+              pipelineError = err;
+              return;
+            } finally {
+              activeClipTag = null;
+              updatePipelineState();
+            }
+          }
+        };
+
+        if (pendingJobs.length > 0 || overlapVfx) {
+          await Promise.all([runRemoteLane(), runClipLane()]);
+          if (pipelineError) throw pipelineError;
+          if (pausedPipeline) {
             pauseAndExit(
               paths,
               state,
-              `Paused during remote image offload (${doneImgJobs}/${totalImgJobs} images ready). Click Continue to resume.`,
+              `Paused cleanly (img ${doneImgJobs}/${totalImgJobs}, clip ${doneClipJobs}/${totalScenes} ready). Click Continue to resume.`,
             );
             return;
-          }
-          if (remoteFailedQueue.length > 0) {
-            throw new Error(
-              `Remote SD worker(s) failed with ${remoteFailedQueue.length} remaining image(s). Check your laptop sd-server and resume to continue.`,
-            );
           }
         }
 
