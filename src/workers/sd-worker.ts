@@ -68,12 +68,12 @@ export const DEFAULT_SD_GEN_SETTINGS = {
 } as const;
 
 export const DEFAULT_SD_SIZES = {
-  portraitWidth: 512,
-  portraitHeight: 896,
-  portraitPanWidth: 576,
-  landscapeWidth: 896,
-  landscapeHeight: 512,
-  landscapePanWidth: 960,
+  portraitWidth: 640,
+  portraitHeight: 1152,
+  portraitPanWidth: 704,
+  landscapeWidth: 1152,
+  landscapeHeight: 640,
+  landscapePanWidth: 1216,
 } as const;
 
 export function normalizeWorkerUrl(raw: string): string {

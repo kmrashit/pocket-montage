@@ -410,7 +410,7 @@
         <button class="btn btn-sm" type="button" id="btnAddWorker">+ Add</button>
       </div>
     </div>
-    <div class="muted" style="font-size:11px;margin-bottom:12px">Image generation runs exclusively on online remote <code>sd-server</code> workers using SDXL-Lightning defaults (<code>euler</code> / <code>sgm_uniform</code>, 4 steps, cfg 1, <code>512×896</code> portrait).</div>
+    <div class="muted" style="font-size:11px;margin-bottom:12px">Image generation runs exclusively on online remote <code>sd-server</code> workers using SDXL-Lightning defaults (<code>euler</code> / <code>sgm_uniform</code>, 4 steps, cfg 1, <code>640×1152</code> portrait).</div>
     <div class="row" style="justify-content:space-between">
       <span class="muted mono" id="workersSummary" style="font-size:11px">—</span>
       <button class="btn btn-primary btn-sm" type="button" id="btnSaveWorkers">Save Workers</button>
@@ -866,7 +866,7 @@ function renderDetail() {
       }
       const isPan = s.motion === "pan_left" || s.motion === "pan_right";
       const [rw, rh] = String(d.storyboard?.resolution || "1080x1920").split("x").map(Number);
-      const targetDim = rh > rw ? (isPan ? "576×896" : "512×896") : rw > rh ? (isPan ? "960×512" : "896×512") : "512×512";
+      const targetDim = rh > rw ? (isPan ? "704×1152" : "640×1152") : rw > rh ? (isPan ? "1216×640" : "1152×640") : "640×640";
       return `
         <div class="scene-card">
           <div class="scene-head">
@@ -1371,7 +1371,7 @@ function renderWorkersModal() {
             ? `<span style="color:#22c55e;font-size:11px" class="mono">● online · ${escWorker(st.model || "ready")} · ${st.latencyMs ?? 0}ms</span>`
             : `<span style="color:#ef4444;font-size:11px" class="mono">● offline${st.error ? " · " + escWorker(String(st.error).slice(0, 32)) : ""}</span>`)
         : `<span class="muted mono" style="font-size:11px">○ unchecked</span>`;
-      const spec = `${escWorker(w.samplerName || "euler")}/${escWorker(w.scheduler || "sgm_uniform")} · ${w.steps ?? 4} steps · cfg ${w.cfgScale ?? 1} · ${w.portraitWidth ?? 512}×${w.portraitHeight ?? 896}`;
+      const spec = `${escWorker(w.samplerName || "euler")}/${escWorker(w.scheduler || "sgm_uniform")} · ${w.steps ?? 4} steps · cfg ${w.cfgScale ?? 1} · ${w.portraitWidth ?? 640}×${w.portraitHeight ?? 1152}`;
       return `
         <div class="card" style="padding:10px;display:flex;flex-direction:column;gap:6px">
           <div class="row" style="gap:8px">
@@ -1487,12 +1487,12 @@ $("btnAddWorker").addEventListener("click", async () => {
     cfgScale: 1,
     samplerName: "euler",
     scheduler: "sgm_uniform",
-    portraitWidth: 512,
-    portraitHeight: 896,
-    portraitPanWidth: 576,
-    landscapeWidth: 896,
-    landscapeHeight: 512,
-    landscapePanWidth: 960,
+    portraitWidth: 640,
+    portraitHeight: 1152,
+    portraitPanWidth: 704,
+    landscapeWidth: 1152,
+    landscapeHeight: 640,
+    landscapePanWidth: 1216,
   });
   $("newWorkerName").value = "";
   $("newWorkerUrl").value = "";

@@ -303,9 +303,9 @@ function sanitizeAndSave(raw: GeneratedStory, cfg: AppConfig, targetScenes: numb
     fps: 30,
     theme,
     attributes: {
-      art_style: (raw.attributes?.art_style || "adorable 3d stylized children's animated storybook movie still, cute rounded proportions, cozy warm glow").trim(),
+      art_style: (raw.attributes?.art_style || "cute 3d cartoon animation, cheerful playful look").trim(),
       palette: (raw.attributes?.palette || "warm gold, soft teal, cream").replace(/_/g, " ").trim(),
-      setting: (raw.attributes?.setting || "storybook meadow").replace(/_/g, " ").trim(),
+      setting: (raw.attributes?.setting || "sunlit meadow").replace(/_/g, " ").trim(),
     },
     scenes: cleanScenes,
   };
@@ -340,7 +340,7 @@ async function main() {
     const used = existingTitles();
     const prompt = `Create ONE original children's storybook video package for a ${resolution} 30fps YouTube Short (${targetScenes} scenes, strictly < 170 seconds total).
 
-${idea ? `Story idea to develop: ${idea}` : "Invent a fresh, charming, visually concrete children's story idea that works BEAUTIFULLY in a 2D watercolor image model (avoid hard-to-draw abstract anthropomorphic fruits unless truly simple)."}
+${idea ? `Story idea to develop: ${idea}` : "Invent a fresh, charming, visually concrete children's story idea that renders cleanly in a cute 3D cartoon animation model (clear animals, kids, toys, nature landmarks; avoid abstract concepts)."}
 ${requestedTheme ? `Required theme: ${requestedTheme}` : `Pick a theme from: ${themesList}`}
 
 Do NOT repeat these existing stories:
@@ -362,9 +362,9 @@ Write EXACTLY ${targetScenes} cohesive scenes:
 - Narration: 1-2 sweet, gentle, unhurried read-aloud sentences, 11-16 words per scene with adorable cozy charm (tiny smiles, soft sparkles, cheerful wonder). Include 2-3 kid prompts ("Can you spot it?", "Let's count: one, two, three!").
 - NEVER use elongated spellings like "hmmmm", "shhh", "mmm", "brrr", "zzz" in narration (write "hmm", "hum", "hush", "aw", "burr" so TTS reads naturally).
 - Each scene sets "characters": ["id"] (MAX 1 id per scene, or omit for scenic-only shots) and "speaker": "narrator_f" | "narrator_m" | cast id.
-- "visual_prompt" MUST literally show what the narration says! STRICTLY 2 short lines (<=26 words total), NO underscores, NO character proper names, NO vague euphemisms ("curved golden fruit" is BAD; "cute round yellow banana" is GOOD), positive descriptive words only:
-  - Line 1: shot distance + view + exact cute subject with rounded proportions/tiny charming props + position + adorable action matching narration.
-  - Line 2: cozy pastel lighting, soft plush 3d matte textures, twinkling charming details, time of day.
+- "visual_prompt" MUST literally show what the narration says! STRICTLY 2 short lines (<=26 words total), NO underscores, NO character proper names, NO words like "storybook", "frame", "panel", "comic", or "still", positive descriptive words only:
+  - Line 1: shot distance + angle + exact cute cheerful subject with 1 distinct accessory + position + action matching narration (always show the story's key object/landmark clearly when relevant).
+  - Line 2: lighting, simple background depth, smooth matte 3d cartoon look, time of day.
 - "sfx": sprinkle cute sounds from ./assets/sfx/{page_flip,chime,pop,whoosh,sparkle,magic,jingle}.wav.
 - "motion": vary across neighboring scenes ("zoom_in" | "zoom_out" | "pan_left" | "pan_right").
 
@@ -376,7 +376,7 @@ Return ONLY valid JSON:
   "narrator": "narrator_f" | "narrator_m",
   "motive": "1-2 sentences",
   "moral": "1 warm sentence",
-  "attributes": { "art_style": "adorable 3d stylized children's animated storybook movie still, cute rounded proportions, ...", "palette": "cozy color 1, pastel color 2, warm color 3", "setting": "4-7 word setting" },
+  "attributes": { "art_style": "cute 3d cartoon animation, cheerful playful look", "palette": "color 1, color 2, color 3", "setting": "4-7 word setting" },
   "cast": [ ... ],
   "scenes": [ { "id": 1, "speaker": "...", "characters": ["..."], "view": "...", "narration": "...", "visual_prompt": "Line 1.\\nLine 2.", "sfx": "...", "motion": "zoom_in", "duration_sec": 6 } ]
 }`;
