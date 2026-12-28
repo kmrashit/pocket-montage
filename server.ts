@@ -11,7 +11,7 @@ import {
   type CharacterFraming,
   type CharacterGroup,
 } from "./prompts.ts";
-import { normalizeWorkerUrl, probeAllWorkers, probeWorker, type SdWorkerConfig } from "./workers.ts";
+import { generateRemoteImage, normalizeWorkerUrl, probeAllWorkers, probeWorker, type SdWorkerConfig } from "./workers.ts";
 
 const PORT = Number(process.env.PM_PORT ?? 3456);
 const HOST = process.env.PM_HOST ?? "0.0.0.0";
@@ -844,12 +844,14 @@ const server = Bun.serve({
 
     if (req.method === "POST" && path === "/api/workers") {
       const body = (await req.json().catch(() => ({}))) as {
-        workers?: Array<{ id?: string; name?: string; url?: string; enabled?: boolean }>;
+        workers?: Array<Partial<SdWorkerConfig>>;
         useLocalFallback?: boolean;
       };
       if (!Array.isArray(body.workers)) {
         return Response.json({ error: "workers array is required" }, { status: 400 });
       }
+      const existingCfg = readJson<{ image?: { workers?: SdWorkerConfig[] } }>(CONFIG_PATH) ?? {};
+      const existingById = new Map((existingCfg.image?.workers ?? []).map((w) => [w.id, w]));
       const cleaned: SdWorkerConfig[] = [];
       const seenIds = new Set<string>();
       for (let i = 0; i < body.workers.length; i++) {
@@ -863,9 +865,17 @@ const server = Bun.serve({
         if (!normUrl) continue;
         const name = String(raw.name ?? "").trim() || `Worker ${i + 1}`;
         let id = String(raw.id ?? "").trim().toLowerCase().replace(/[^a-z0-9-_]+/g, "-") || name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || `worker-${i + 1}`;
+        const prev = existingById.get(id);
         while (seenIds.has(id)) id = `${id}-${i + 1}`;
         seenIds.add(id);
-        cleaned.push({ id, name, url: normUrl, enabled: raw.enabled !== false });
+        cleaned.push({
+          ...(prev ?? {}),
+          ...raw,
+          id,
+          name,
+          url: normUrl,
+          enabled: raw.enabled !== false,
+        });
       }
 
       const cfg = readJson<Record<string, unknown>>(CONFIG_PATH) ?? {};
@@ -1199,26 +1209,28 @@ const server = Bun.serve({
         }
 
         const cfg = readJson<{
-          bins: { sd: string };
           image: {
-            model: string;
-            taesd?: string;
-            samplingMethod?: string;
-            scheduler?: string;
             stylePrefix?: string;
             negativePrompt?: string;
+            samplingMethod?: string;
+            scheduler?: string;
             width: number;
             height: number;
             steps: number;
             cfgScale: number;
-            threads: number;
-            cpuAffinity?: string;
-            mmap?: boolean;
+            workers?: SdWorkerConfig[];
           };
         }>(CONFIG_PATH);
-        if (!cfg || !existsSync(cfg.bins.sd) || !existsSync(cfg.image.model)) {
-          return Response.json({ error: "sd-cli or image model missing" }, { status: 500 });
+        const enabledWorkers = (cfg?.image.workers ?? []).filter((w) => w.enabled && w.url?.trim());
+        if (!cfg || enabledWorkers.length === 0) {
+          return Response.json({ error: "No remote SD worker configured. Add one in Workers modal." }, { status: 400 });
         }
+        const statuses = await probeAllWorkers(enabledWorkers, 2500);
+        const online = statuses.find((s) => s.online);
+        if (!online) {
+          return Response.json({ error: "All remote SD workers are offline. Start sd-server.exe on your laptop." }, { status: 503 });
+        }
+        const worker = enabledWorkers.find((w) => w.id === online.id) ?? enabledWorkers[0]!;
 
         if (typeof body.prompt === "string" && body.prompt.trim()) {
           scene.visual_prompt = body.prompt.trim();
@@ -1236,140 +1248,45 @@ const server = Bun.serve({
         const castMap = loadCastMap(join(dir, "cast.json"));
         const charKeys = scene.characters ?? [];
         const members = charKeys.map((k) => castMap[k.toLowerCase()]).filter((m): m is CastMember => Boolean(m));
-
         const attrs = sb.attributes;
         const imgPrompts = loadImagePrompts(cfg.image.stylePrefix ?? "", cfg.image.negativePrompt ?? "");
         const promptParts: string[] = [];
         const artStyle = attrs?.art_style?.trim() || imgPrompts.stylePrefix;
         if (artStyle) promptParts.push(artStyle);
-        const negParts: string[] = [];
-        if (imgPrompts.negativePrompt) negParts.push(imgPrompts.negativePrompt);
-
         const sceneVisual = formatVisualPromptForSd(scene.visual_prompt);
         if (sceneVisual) promptParts.push(sceneVisual);
-        const sceneLower = sceneVisual.toLowerCase();
-        const hasExplicitView =
-          /\b(from behind|back view|rear view|bird'?s?-?eye|top[- ]?down|overhead|side profile|side view|over[- ]?the[- ]?shoulder|over[- ]?shoulder)\b/i.test(
-            sceneVisual,
-          );
-
-        if (members.length > 0) {
-          const primary = members[0]!;
-          const isMulti = members.length > 1;
-          const isFaceHidden = primary.framing === "face_hidden" || (!primary.framing && primary.group === "animals");
-          if (!isMulti && isFaceHidden && scene.view !== "scenic" && !hasExplicitView) {
-            const cycle = imgPrompts.views.autoViewCycle;
-            const viewKey: Exclude<CameraView, "scenic"> =
-              scene.view && scene.view !== "scenic"
-                ? scene.view
-                : cycle[(Math.max(1, scene.id) - 1) % cycle.length]!;
-            promptParts.push(imgPrompts.views.views[viewKey]);
-          }
-          const pushMissingLock = (lockRaw: string) => {
-            for (const chunk of lockRaw.split(",").map((c) => c.trim()).filter(Boolean)) {
-              const words = chunk.toLowerCase().split(/\s+/).filter((w) => w.length > 2);
-              if (!(words.length > 0 && words.every((w) => sceneLower.includes(w)))) {
-                promptParts.push(chunk);
-              }
-            }
-          };
-          if (isMulti) {
-            for (const m of members) {
-              if (m.visual_lock?.trim()) pushMissingLock(m.visual_lock.trim());
-              if (m.negative_prompt?.trim()) negParts.push(m.negative_prompt.trim());
-            }
-          } else if (primary.visual_lock?.trim() && !(isFaceHidden && scene.view === "scenic")) {
-            pushMissingLock(primary.visual_lock.trim());
-          } else if (isFaceHidden && scene.view !== "scenic" && attrs?.outfit?.trim()) {
-            pushMissingLock(attrs.outfit.trim());
-          }
-          if (!isMulti && primary.negative_prompt?.trim()) negParts.push(primary.negative_prompt.trim());
-          if (!isMulti && isFaceHidden && scene.view !== "scenic" && imgPrompts.views.faceHiddenNegative) {
-            negParts.push(imgPrompts.views.faceHiddenNegative);
-          }
+        if (members.length > 0 && members[0]?.visual_lock?.trim()) {
+          promptParts.push(members[0].visual_lock.trim());
         }
         if (attrs?.palette?.trim()) promptParts.push(attrs.palette.replace(/_/g, " ").trim());
-        if (attrs?.setting?.trim() && scene.view === "scenic" && members.length === 0) {
-          promptParts.push(attrs.setting.replace(/_/g, " ").trim());
-        }
 
-        const dedupNeg = Array.from(new Set(negParts.flatMap((n) => n.split(",").map((s) => s.trim()).filter(Boolean)))).join(", ");
         const tag = String(sceneId).padStart(2, "0");
         const scenesDir = join(dir, "scenes");
         mkdirSync(scenesDir, { recursive: true });
         const outImg = join(scenesDir, `scene_${tag}.png`);
         const staleClip = join(scenesDir, `clip_${tag}.mp4`);
 
-        const { width: imgW, height: imgH } = resolveSceneImageSize(
-          sb?.resolution,
-          scene.motion,
-          cfg.image.width,
-          cfg.image.height,
-        );
+        const isPan = scene.motion === "pan_left" || scene.motion === "pan_right";
+        const [rw = 1080, rh = 1920] = (sb?.resolution ?? "1080x1920").split("x").map(Number);
+        const isPortrait = rh > rw;
+        const imgW = isPortrait ? (isPan ? (worker.portraitPanWidth ?? 576) : (worker.portraitWidth ?? 512)) : (isPan ? (worker.landscapePanWidth ?? 960) : (worker.landscapeWidth ?? 896));
+        const imgH = isPortrait ? (worker.portraitHeight ?? 896) : (worker.landscapeHeight ?? 512);
 
-        const args: string[] = [];
-        const affinity = cfg.image.cpuAffinity?.trim();
-        if (affinity && existsSync("/usr/bin/taskset")) {
-          args.push("/usr/bin/taskset", "-c", affinity);
-        }
-        args.push(
-          cfg.bins.sd,
-          "-m",
-          cfg.image.model,
-          "-p",
-          promptParts.join(", "),
-          "--steps",
-          String(cfg.image.steps),
-          "--cfg-scale",
-          String(cfg.image.cfgScale),
-          "-W",
-          String(imgW),
-          "-H",
-          String(imgH),
-          "-t",
-          String(cfg.image.threads),
-          "-s",
-          String(newSeed),
-          "-o",
-          outImg,
-        );
-        if (cfg.image.mmap) args.push("--mmap");
-        if (cfg.image.samplingMethod) args.push("--sampling-method", cfg.image.samplingMethod);
-        if (cfg.image.scheduler) args.push("--scheduler", cfg.image.scheduler);
-        if (dedupNeg) args.push("-n", dedupNeg);
-        if (cfg.image.taesd && existsSync(cfg.image.taesd)) args.push("--taesd", cfg.image.taesd);
-
-        storyLogs.set(slug, [`[IMG] Re-rendering scene ${tag} (${imgW}x${imgH}, ${scene.motion ?? "zoom_in"}, seed=${newSeed}, view=${scene.view ?? "auto"})...`, `$ ${cfg.bins.sd} ... -W ${imgW} -H ${imgH} -s ${newSeed} -o ${outImg}`]);
-        const proc = Bun.spawn(args, { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
-        activeJob = {
-          slug,
-          kind: "regen-scene",
-          pid: proc.pid,
-          status: "running",
-          stage: "img",
-          progressPct: 15,
-          message: `Re-rendering scene ${tag} (${imgW}x${imgH}, seed=${newSeed})...`,
-          startedAtMs: Date.now(),
-          proc,
-          child: getProcStats(proc.pid),
-        };
-        pipeLines(proc.stdout, slug);
-        pipeLines(proc.stderr, slug);
-        proc.exited.then((code) => {
-          if (!activeJob || activeJob.pid !== proc.pid) return;
-          if (code === 0 && existsSync(staleClip)) {
-            try { Bun.file(staleClip).delete(); } catch {}
-          }
-          if (activeJob.status === "running") {
-            activeJob.status = code === 0 ? "done" : "error";
-            activeJob.progressPct = code === 0 ? 100 : activeJob.progressPct;
-            activeJob.message = code === 0 ? `Scene ${tag} image updated (seed=${newSeed})` : `Exited with code ${code}`;
-          }
-          activeJob.child = null;
-          activeJob.proc = undefined;
-          appendLog(slug, `[UI] Scene ${tag} re-render exited with code ${code}`);
+        const png = await generateRemoteImage(worker.url, {
+          prompt: promptParts.join(", "),
+          negativePrompt: "",
+          width: imgW,
+          height: imgH,
+          steps: worker.steps ?? cfg.image.steps,
+          cfgScale: worker.cfgScale ?? cfg.image.cfgScale,
+          seed: newSeed,
+          samplerName: worker.samplerName ?? cfg.image.samplingMethod,
+          scheduler: worker.scheduler ?? cfg.image.scheduler,
         });
-        return Response.json({ ok: true, seed: newSeed, pid: proc.pid });
+        writeFileSync(outImg, png);
+        if (existsSync(staleClip)) rmSync(staleClip, { force: true });
+        storyLogs.set(slug, [`[REMOTE] ${worker.name} re-rendered scene ${tag} (${imgW}x${imgH}, seed=${newSeed}) -> ${Math.round(png.byteLength / 1024)} KB`]);
+        return Response.json({ ok: true, seed: newSeed, worker: worker.name, file: `scenes/scene_${tag}.png` });
       }
 
       if (req.method === "POST" && sub === "export") {

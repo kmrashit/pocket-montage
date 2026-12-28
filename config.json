@@ -105,13 +105,23 @@
     "cpuAffinity": "6,7",
     "seedBase": 42,
     "candidates": 1,
-    "useLocalFallback": true,
+    "useLocalFallback": false,
     "workers": [
       {
         "id": "office-laptop",
-        "name": "Office Laptop",
-        "url": "http://192.168.5.101:8368",
-        "enabled": true
+        "name": "Office Laptop (SDXL-Lightning Q8)",
+        "url": "http://192.168.5.101:8370",
+        "enabled": true,
+        "steps": 4,
+        "cfgScale": 1.0,
+        "samplerName": "euler",
+        "scheduler": "sgm_uniform",
+        "portraitWidth": 512,
+        "portraitHeight": 896,
+        "portraitPanWidth": 576,
+        "landscapeWidth": 896,
+        "landscapeHeight": 512,
+        "landscapePanWidth": 960
       }
     ]
   },

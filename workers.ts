@@ -3,6 +3,16 @@ export interface SdWorkerConfig {
   name: string;
   url: string;
   enabled: boolean;
+  steps?: number;
+  cfgScale?: number;
+  samplerName?: string;
+  scheduler?: string;
+  portraitWidth?: number;
+  portraitHeight?: number;
+  portraitPanWidth?: number;
+  landscapeWidth?: number;
+  landscapeHeight?: number;
+  landscapePanWidth?: number;
 }
 
 export interface SdWorkerStatus {

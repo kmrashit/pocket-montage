@@ -1,28 +1,33 @@
-Return ONLY valid JSON matching the schema for a {{resolution}} 30fps kids storybook video.
+Return ONLY valid JSON matching the schema for a {{resolution}} 30fps kids picture-book video.
 
-Theme: {{theme}}. Write {{targetScenes}} cohesive, interactive scenes telling ONE complete story with a clear motive and warm moral.
+Theme: {{theme}}. Write {{targetScenes}} cohesive, interactive scenes (15-25 total) telling ONE heartfelt story with a clear motive and warm moral.
 
 Arc:
-- Start (1-2): Vivid hook + lead character.
+- Opening (1-2): Vivid setting hook + hero introduced.
 - Motive (3-4): Clear goal (help a friend, return something lost, keep a promise) + gentle obstacle.
-- Middle: Tries, setbacks, helper/clue, plus 2-3 natural kid prompts ("Can you spot it?", "Let's count: one, two, three!").
-- End (last 2): Resolve motive + one natural moral takeaway.
+- Middle: Tries, setbacks, clue/helper, plus 2-3 kid prompts ("Can you spot it?", "Let's count: one, two, three!").
+- Ending (last 2): Resolve motive warmly + one natural moral takeaway.
 
+Scene connectivity, depth & placement (STRICT):
+- Connect scenes smoothly: carry the SAME trail, weather, props, and light progression forward (e.g. dawn -> morning -> golden dusk).
+- Every scene shows clear 3-layer depth: foreground prop/grass, midground hero, background landmark/horizon.
+- State exact character placement + orientation + gaze ("left/right/center, far/near, facing right, looking toward the bridge").
+- Repeat each character's signature accessory/color in Line 1 (e.g. "green scarf", "yellow umbrella", "coral sweater") so identity never drifts.
+
+Voice & audio:
 {{durationRule}}
-- 1-2 warm crisp sentences per scene (12-18 words). Alternate "speaker" between "narrator_f"/"narrator_m" and cast ids.
-- Avoid elongated consonant spellings like "hmmmm", "shhh", "mmm", "brrr", "zzz" (write "hmm", "hum", "hush", "aw", "burr" instead so TTS speaks naturally).
+- 1-2 warm read-aloud sentences per scene (14-22 words). Pick "speaker" intentionally: "narrator_f" (warm/day/magic) or "narrator_m" (bedtime/epic/wise) for narration, and the speaking character's exact cast id for dialogue.
 - Optional "sfx": ./assets/sfx/{page_flip,chime,pop,whoosh,sparkle,magic,jingle}.wav. Vary "motion" across neighbors.
-- Fill "attributes" concisely (3-6 words): "art_style", "palette" (3 colors, no underscores), "setting".
+- Fill "attributes" concisely (3-6 words): "art_style" (2d watercolor picture book), "palette" (3 colors, no underscores), "setting".
 
 {{castRule}}
 
-Framing & Concrete Visuals (CRITICAL for SD 1.5 image quality):
-- MAX 1 id in "characters" per scene for vertical 9:16 (omit "characters" on environment-only scenic shots).
-- Always use CONCRETE, literal visual nouns that an image model knows clearly (e.g. "yellow banana", "red apple", "calico kitten", "brown bear cub", "girl in green dress", "fluffy white cloud"). NEVER replace nouns with vague euphemisms like "curved golden fruit".
-- Never put character proper names (like "Banny" or "Maple") inside visual_prompt; describe what the viewer literally sees.
-- Animals: prefer face-hidden framing ("back"|"top"|"side_hoodie"|"over_shoulder") with no hoodie/cloak words needed. Objects, fruits, weather, friends, landscapes: use view="scenic".
-- visual_prompt: STRICTLY 2 short lines (<=24 words total), NO underscores, positive visual words only ("crisp", "bright", "clear"):
-  - Line 1: shot distance + view + exact subject + position + action/direction matching the narration literally.
-  - Line 2: lighting, key props, colors, setting, time of day.
+Framing:
+- MAX 1 id in "characters" per scene (alternate characters across scenes for groups).
+- Animals: view="back"|"top"|"side_hoodie"|"over_shoulder". Friends/weather/fruits/scenic: view="scenic".
+
+visual_prompt (2 short natural lines, <=32 words total, NO character names, NO underscores, NO hoodie/cloak for animals, positive quality words only):
+- Line 1: distance + view + placement + gaze + signature prop/color + action.
+- Line 2: foreground/background depth, crisp hand-painted watercolor lighting, pastel colors, time of day.
 
 Story: {{storyPrompt}}

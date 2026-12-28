@@ -409,7 +409,8 @@
         <button class="btn btn-sm" type="button" id="btnAddWorker">+ Add</button>
       </div>
     </div>
-    <label class="chk" style="margin-bottom:12px"><input type="checkbox" id="chkLocalFallback" checked /> Fallback to this phone (local <code>sd-cli</code>) if no laptop is online</label>
+    <div class="muted" style="font-size:11px;margin-bottom:12px">Image generation runs exclusively on online remote <code>sd-server</code> workers (no local phone <code>sd-cli</code>).</div>
+    <input type="checkbox" id="chkLocalFallback" style="display:none" />
     <div class="row" style="justify-content:space-between">
       <span class="muted mono" id="workersSummary" style="font-size:11px">—</span>
       <button class="btn btn-primary btn-sm" type="button" id="btnSaveWorkers">Save Workers</button>

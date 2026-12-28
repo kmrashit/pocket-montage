@@ -656,13 +656,14 @@ function runPreflight(cfg: Config, paths: ProjectPaths): void {
   console.log(`ffmpeg:    ${hasBinary("ffmpeg") ? "OK" : "MISSING"}`);
   console.log(`ffprobe:   ${hasBinary("ffprobe") ? "OK" : "MISSING"}`);
   console.log(`llama-cli: ${existsSync(cfg.bins.llama) ? "OK" : "MISSING"} (model: ${existsSync(cfg.llm.model) ? "OK" : "MISSING"})`);
-  console.log(`sd-cli:    ${existsSync(cfg.bins.sd) ? "OK" : "MISSING"} (model: ${existsSync(cfg.image.model) ? "OK" : "MISSING"})`);
+  const workers = (cfg.image.workers ?? []).filter((w) => w.enabled);
+  console.log(`sd workers:${workers.length > 0 ? " " + workers.map((w) => `${w.name}=${w.url}`).join(", ") : " NONE (configure in UI -> Workers or config.json)"}`);
   console.log(`piper:     ${existsSync(cfg.bins.piper) ? "OK" : "MISSING"}`);
   console.log(`voices:    ${voiceStatus}`);
   console.log(`themes:    ${themeStatus}`);
   console.log(`storyboard:${existsSync(paths.storyboard) ? " OK" : " MISSING"}`);
   console.log(
-    `Tuning:    llm -t ${cfg.llm.threads} -c ${cfg.llm.ctxSize} -lm ${cfg.llm.loadMode} -fit ${cfg.llm.fit} | sd -t ${cfg.image.threads} ${cfg.image.width}x${cfg.image.height} steps=${cfg.image.steps} cfg=${cfg.image.cfgScale} ${cfg.image.samplingMethod ?? "default"} tae=${cfg.image.taesd ? "on" : "off"} cand=${cfg.image.candidates} | x264 ${cfg.video.preset} crf=${cfg.video.crf} sat=${cfg.video.saturation}`,
+    `Tuning:    llm -t ${cfg.llm.threads} -c ${cfg.llm.ctxSize} -lm ${cfg.llm.loadMode} -fit ${cfg.llm.fit} | img=remote-offload-only (${workers.length} enabled) | x264 ${cfg.video.preset} crf=${cfg.video.crf} sat=${cfg.video.saturation}`,
   );
 
   if (availMB !== null && availMB < cfg.runtime.warnAvailRamMB) {
@@ -767,16 +768,21 @@ function resolveSceneImageSize(
   cfg: Config,
   resolution: string,
   motion: Motion,
+  worker?: SdWorkerConfig,
 ): { width: number; height: number } {
   const { width: vidW, height: vidH } = parseResolution(resolution);
   const isPan = motion === "pan_left" || motion === "pan_right";
   if (vidH > vidW) {
-    // Portrait (e.g. 1080x1920 9:16): extra width for left/right pan
-    return isPan ? { width: 448, height: 640 } : { width: 384, height: 640 };
+    const w = worker?.portraitWidth ?? 384;
+    const h = worker?.portraitHeight ?? 640;
+    const panW = worker?.portraitPanWidth ?? 448;
+    return isPan ? { width: panW, height: h } : { width: w, height: h };
   }
   if (vidW > vidH) {
-    // Landscape (e.g. 1920x1080 16:9): extra width for left/right pan
-    return isPan ? { width: 704, height: 384 } : { width: 640, height: 384 };
+    const w = worker?.landscapeWidth ?? 640;
+    const h = worker?.landscapeHeight ?? 384;
+    const panW = worker?.landscapePanWidth ?? 704;
+    return isPan ? { width: panW, height: h } : { width: w, height: h };
   }
   return { width: cfg.image.width, height: cfg.image.height };
 }
@@ -791,50 +797,7 @@ function tryDropCaches(): void {
   }
 }
 
-async function generateSceneImage(
-  cfg: Config,
-  prompt: string,
-  negative: string,
-  seed: number,
-  imgWidth: number,
-  imgHeight: number,
-  outPath: string,
-): Promise<void> {
-  const affinity = cfg.image.cpuAffinity?.trim();
-  const sdArgs: string[] = [];
-  if (affinity && hasBinary("taskset")) {
-    sdArgs.push("taskset", "-c", affinity);
-  }
-  sdArgs.push(
-    cfg.bins.sd,
-    "-m",
-    cfg.image.model,
-    "-p",
-    prompt,
-    "--steps",
-    String(cfg.image.steps),
-    "--cfg-scale",
-    String(cfg.image.cfgScale),
-    "-W",
-    String(imgWidth),
-    "-H",
-    String(imgHeight),
-    "-t",
-    String(cfg.image.threads),
-    "-s",
-    String(seed),
-    "-o",
-    outPath,
-  );
-  if (cfg.image.mmap) sdArgs.push("--mmap");
-  if (cfg.image.samplingMethod) sdArgs.push("--sampling-method", cfg.image.samplingMethod);
-  if (cfg.image.scheduler) sdArgs.push("--scheduler", cfg.image.scheduler);
-  if (negative) sdArgs.push("-n", negative);
-  if (cfg.image.taesd && existsSync(cfg.image.taesd)) sdArgs.push("--taesd", cfg.image.taesd);
-
-  const sd = await runCmd(sdArgs);
-  if (!sd.ok) throw new Error(`sd-cli failed on ${outPath}: ${sd.stderr}`);
-}
+// Image generation is strictly offloaded to remote SD worker hosts (see workers.ts / config.json image.workers).
 
 async function main(): Promise<void> {
   const cfg = loadConfig();
@@ -1034,12 +997,10 @@ async function main(): Promise<void> {
         }
       }
 
-      // Stage 3: Keyframes — auto-offload to online remote SD workers (parallel per host), fallback to local sd-cli
+      // Stage 3: Keyframes — remote SD worker offload only (parallel per online host)
       const configuredWorkers = (cfg.image.workers ?? []).filter((w) => w.enabled && w.url?.trim());
-      const useLocalFallback = cfg.image.useLocalFallback !== false;
-      const canRunLocalSd = existsSync(cfg.bins.sd) && existsSync(cfg.image.model);
 
-      if (configuredWorkers.length > 0 || canRunLocalSd) {
+      {
         interface ImgJob {
           scene: Scene;
           tag: string;
@@ -1081,23 +1042,34 @@ async function main(): Promise<void> {
         }
 
         if (pendingJobs.length > 0) {
-          let onlineWorkers: SdWorkerConfig[] = [];
-          if (configuredWorkers.length > 0) {
-            console.log(`\n[WORKERS] Probing ${configuredWorkers.length} remote SD worker(s)...`);
-            const statuses = await probeAllWorkers(configuredWorkers, 2500);
-            for (const st of statuses) {
-              if (st.online) {
-                console.log(`[WORKERS] ONLINE  ${st.name} (${st.url}) — model=${st.model ?? "unknown"} (${st.latencyMs}ms)`);
-                onlineWorkers.push({ id: st.id, name: st.name, url: st.url, enabled: true });
-              } else {
-                console.log(`[WORKERS] OFFLINE ${st.name} (${st.url}) — ${st.error ?? "unreachable"}`);
-              }
+          if (configuredWorkers.length === 0) {
+            throw new Error(
+              `No remote SD workers configured. Add an sd-server host in UI -> Workers or config.json image.workers (needed for ${pendingJobs.length} pending image(s)).`,
+            );
+          }
+
+          console.log(`\n[WORKERS] Probing ${configuredWorkers.length} remote SD worker(s)...`);
+          const statuses = await probeAllWorkers(configuredWorkers, 2500);
+          const onlineWorkers: SdWorkerConfig[] = [];
+          for (const st of statuses) {
+            if (st.online) {
+              console.log(`[WORKERS] ONLINE  ${st.name} (${st.url}) — model=${st.model ?? "unknown"} (${st.latencyMs}ms)`);
+              const orig = configuredWorkers.find((w) => w.id === st.id);
+              onlineWorkers.push({ ...(orig ?? { id: st.id, name: st.name, url: st.url, enabled: true }), url: st.url, enabled: true });
+            } else {
+              console.log(`[WORKERS] OFFLINE ${st.name} (${st.url}) — ${st.error ?? "unreachable"}`);
             }
+          }
+
+          if (onlineWorkers.length === 0) {
+            throw new Error(
+              `All configured remote SD workers are offline (${configuredWorkers.map((w) => w.url).join(", ")}). Start sd-server.exe on your laptop to render ${pendingJobs.length} pending image(s).`,
+            );
           }
 
           let sessionImgDone = 0;
           let sessionImgSec = 0;
-          const EST_SEC_PER_IMG = onlineWorkers.length > 0 ? 45 : 425;
+          const EST_SEC_PER_IMG = 30;
           const setImgEta = (parallelism = 1) => {
             const remImgs = Math.max(0, totalImgJobs - doneImgJobs);
             const avg = sessionImgDone > 0 ? sessionImgSec / sessionImgDone : EST_SEC_PER_IMG;
@@ -1108,128 +1080,87 @@ async function main(): Promise<void> {
           const remoteFailedQueue: ImgJob[] = [];
           let pausedDuringRemote = false;
 
-          if (onlineWorkers.length > 0) {
-            const queue = [...pendingJobs];
-            const deadWorkers = new Set<string>();
-            const activeNames = new Map<string, string>();
-            const updateRemoteState = (lastTag: string, lastWorker: string) => {
-              state.stage = "img";
-              state.progressPct = 10 + Math.round((doneImgJobs / totalImgJobs) * 65);
-              const alive = Math.max(1, onlineWorkers.length - deadWorkers.size);
-              setImgEta(alive);
-              const busy = Array.from(activeNames.values()).join(" · ");
-              state.message = busy
-                ? `Offloading (${doneImgJobs}/${totalImgJobs}) — ${busy}`
-                : `Offloaded scene ${lastTag} to ${lastWorker} (${doneImgJobs}/${totalImgJobs})`;
-              writeState(paths.statePath, state);
-            };
+          const queue = [...pendingJobs];
+          const deadWorkers = new Set<string>();
+          const activeNames = new Map<string, string>();
+          const updateRemoteState = (lastTag: string, lastWorker: string) => {
+            state.stage = "img";
+            state.progressPct = 10 + Math.round((doneImgJobs / totalImgJobs) * 65);
+            const alive = Math.max(1, onlineWorkers.length - deadWorkers.size);
+            setImgEta(alive);
+            const busy = Array.from(activeNames.values()).join(" · ");
+            state.message = busy
+              ? `Offloading (${doneImgJobs}/${totalImgJobs}) — ${busy}`
+              : `Offloaded scene ${lastTag} to ${lastWorker} (${doneImgJobs}/${totalImgJobs})`;
+            writeState(paths.statePath, state);
+          };
 
-            const runWorkerLoop = async (worker: SdWorkerConfig) => {
-              while (queue.length > 0) {
-                if (isPauseRequested(paths.pausePath)) {
-                  pausedDuringRemote = true;
-                  return;
-                }
-                const job = queue.shift()!;
-                const label = job.candIdx ? `scene ${job.tag} c${job.candIdx}` : `scene ${job.tag}`;
-                activeNames.set(worker.id, `${worker.name}: ${label}`);
-                state.currentScene = job.scene.id;
-                updateRemoteState(job.tag, worker.name);
-                console.log(`\n[REMOTE] ${worker.name} (${worker.url}) -> ${label} (${job.imgW}x${job.imgH}, seed=${job.seed})...`);
-                const t0 = Date.now();
-                try {
-                  const png = await generateRemoteImage(worker.url, {
-                    prompt: job.prompt,
-                    negativePrompt: job.negative,
-                    width: job.imgW,
-                    height: job.imgH,
-                    steps: cfg.image.steps,
-                    cfgScale: cfg.image.cfgScale,
-                    seed: job.seed,
-                    samplerName: cfg.image.samplingMethod,
-                    scheduler: cfg.image.scheduler,
-                  });
-                  writeFileSync(job.outPath, png);
-                  const sec = (Date.now() - t0) / 1000;
-                  sessionImgSec += sec;
-                  sessionImgDone++;
-                  doneImgJobs++;
-                  console.log(`[REMOTE] ${worker.name} finished ${label} in ${sec.toFixed(1)}s (${Math.round(png.byteLength / 1024)} KB)`);
-                  activeNames.delete(worker.id);
-                  updateRemoteState(job.tag, worker.name);
-                } catch (err) {
-                  activeNames.delete(worker.id);
-                  console.warn(`[REMOTE] ${worker.name} failed on ${label}: ${err instanceof Error ? err.message : String(err)}`);
-                  deadWorkers.add(worker.id);
-                  const aliveOthers = onlineWorkers.some((w) => !deadWorkers.has(w.id));
-                  if (aliveOthers) {
-                    queue.unshift(job);
-                  } else {
-                    remoteFailedQueue.push(job, ...queue.splice(0));
-                  }
-                  return;
-                }
-              }
-            };
-
-            await Promise.all(onlineWorkers.map((w) => runWorkerLoop(w)));
-            if (pausedDuringRemote) {
-              pauseAndExit(
-                paths,
-                state,
-                `Paused during remote image offload (${doneImgJobs}/${totalImgJobs} images ready). Click Continue to resume.`,
-              );
-              return;
-            }
-          }
-
-          const localJobs = onlineWorkers.length > 0 ? remoteFailedQueue : pendingJobs;
-          if (localJobs.length > 0) {
-            if (!useLocalFallback || !canRunLocalSd) {
-              throw new Error(
-                `No online remote SD worker available for ${localJobs.length} remaining image(s) (useLocalFallback=${useLocalFallback}, localSdReady=${canRunLocalSd}).`,
-              );
-            }
-            if (onlineWorkers.length > 0) {
-              console.log(`\n[IMG] Falling back to local sd-cli for ${localJobs.length} remaining image(s)...`);
-            }
-            if (cfg.runtime.dropCaches || Bun.argv.includes("--drop-caches")) {
-              tryDropCaches();
-            }
-            for (const job of localJobs) {
+          const runWorkerLoop = async (worker: SdWorkerConfig) => {
+            while (queue.length > 0) {
               if (isPauseRequested(paths.pausePath)) {
-                pauseAndExit(
-                  paths,
-                  state,
-                  `Paused before scene ${job.tag} image (${doneImgJobs}/${totalImgJobs} images ready). Click Continue to resume.`,
-                );
+                pausedDuringRemote = true;
                 return;
               }
+              const job = queue.shift()!;
+              const label = job.candIdx ? `scene ${job.tag} c${job.candIdx}` : `scene ${job.tag}`;
+              activeNames.set(worker.id, `${worker.name}: ${label}`);
               state.currentScene = job.scene.id;
-              state.stage = "img";
-              state.progressPct = 10 + Math.round((doneImgJobs / totalImgJobs) * 65);
-              setImgEta(1);
-              const label = job.candIdx ? `scene ${job.tag} candidate ${job.candIdx}/${candidateCount}` : `keyframe for scene ${job.tag}`;
-              state.message = `Rendering ${label} (${job.imgW}x${job.imgH})...`;
-              writeState(paths.statePath, state);
-              console.log(`\n[IMG] Rendering ${label} (${job.imgW}x${job.imgH}, ${job.scene.motion}, seed=${job.seed})...`);
-              const imgT0 = Date.now();
-              await generateSceneImage(cfg, job.prompt, job.negative, job.seed, job.imgW, job.imgH, job.outPath);
-              sessionImgSec += (Date.now() - imgT0) / 1000;
-              sessionImgDone++;
-              doneImgJobs++;
-              setImgEta(1);
-              if (isPauseRequested(paths.pausePath)) {
-                state.completedScenes.push(job.scene.id);
-                state.progressPct = 10 + Math.round((doneImgJobs / totalImgJobs) * 65);
-                pauseAndExit(
-                  paths,
-                  state,
-                  `Paused after scene ${job.tag} image (${doneImgJobs}/${totalImgJobs} images ready). Click Continue to resume.`,
-                );
+              updateRemoteState(job.tag, worker.name);
+              const remoteSize = resolveSceneImageSize(cfg, storyboard.resolution, job.scene.motion, worker);
+              const rSteps = worker.steps ?? cfg.image.steps;
+              const rCfg = worker.cfgScale ?? cfg.image.cfgScale;
+              const rSampler = worker.samplerName ?? cfg.image.samplingMethod;
+              const rSched = worker.scheduler ?? cfg.image.scheduler;
+              console.log(`\n[REMOTE] ${worker.name} (${worker.url}) -> ${label} (${remoteSize.width}x${remoteSize.height}, steps=${rSteps}, cfg=${rCfg}, ${rSampler}/${rSched}, seed=${job.seed})...`);
+              const t0 = Date.now();
+              try {
+                const png = await generateRemoteImage(worker.url, {
+                  prompt: job.prompt,
+                  negativePrompt: job.negative,
+                  width: remoteSize.width,
+                  height: remoteSize.height,
+                  steps: rSteps,
+                  cfgScale: rCfg,
+                  seed: job.seed,
+                  samplerName: rSampler,
+                  scheduler: rSched,
+                });
+                writeFileSync(job.outPath, png);
+                const sec = (Date.now() - t0) / 1000;
+                sessionImgSec += sec;
+                sessionImgDone++;
+                doneImgJobs++;
+                console.log(`[REMOTE] ${worker.name} finished ${label} in ${sec.toFixed(1)}s (${Math.round(png.byteLength / 1024)} KB)`);
+                activeNames.delete(worker.id);
+                updateRemoteState(job.tag, worker.name);
+              } catch (err) {
+                activeNames.delete(worker.id);
+                console.warn(`[REMOTE] ${worker.name} failed on ${label}: ${err instanceof Error ? err.message : String(err)}`);
+                deadWorkers.add(worker.id);
+                const aliveOthers = onlineWorkers.some((w) => !deadWorkers.has(w.id));
+                if (aliveOthers) {
+                  queue.unshift(job);
+                } else {
+                  remoteFailedQueue.push(job, ...queue.splice(0));
+                }
                 return;
               }
             }
+          };
+
+          await Promise.all(onlineWorkers.map((w) => runWorkerLoop(w)));
+          if (pausedDuringRemote) {
+            pauseAndExit(
+              paths,
+              state,
+              `Paused during remote image offload (${doneImgJobs}/${totalImgJobs} images ready). Click Continue to resume.`,
+            );
+            return;
+          }
+          if (remoteFailedQueue.length > 0) {
+            throw new Error(
+              `Remote SD worker(s) failed with ${remoteFailedQueue.length} remaining image(s). Check your laptop sd-server and resume to continue.`,
+            );
           }
         }
 
