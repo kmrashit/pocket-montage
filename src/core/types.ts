@@ -63,6 +63,11 @@ export interface StoryAttributes {
   outfit?: string;
 }
 
+export interface StoryObject {
+  name: string;
+  description: string;
+}
+
 export interface Storyboard {
   title: string;
   resolution: string;
@@ -70,6 +75,7 @@ export interface Storyboard {
   theme?: string;
   bgm?: string;
   attributes?: StoryAttributes;
+  objects?: Record<string, StoryObject>;
   scenes: Scene[];
 }
 

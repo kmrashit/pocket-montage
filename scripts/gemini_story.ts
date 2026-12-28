@@ -52,6 +52,12 @@ interface DynamicCastMember {
   };
 }
 
+interface DynamicObjectItem {
+  id: string;
+  name: string;
+  description: string;
+}
+
 interface GeneratedStory {
   slug: string;
   title: string;
@@ -65,6 +71,7 @@ interface GeneratedStory {
     setting: string;
   };
   cast: DynamicCastMember[];
+  objects?: DynamicObjectItem[];
   scenes: Array<{
     id: number;
     speaker: string;
@@ -242,6 +249,17 @@ function sanitizeAndSave(raw: GeneratedStory, cfg: AppConfig, targetScenes: numb
   });
   const allowedCastIds = new Set(Object.keys(castObj));
 
+  // Build normalized recurring objects map (referenced as @id inside visual_prompt)
+  const objectsObj: Record<string, { name: string; description: string }> = {};
+  const objList = Array.isArray(raw.objects) ? raw.objects.slice(0, 6) : [];
+  objList.forEach((o, idx) => {
+    const id = slugify(o.id || o.name || `obj${idx + 1}`).replace(/-/g, "_");
+    if (!id || allowedCastIds.has(id)) return;
+    const desc = String(o.description ?? "").replace(/_/g, " ").trim();
+    const name = String(o.name ?? id).replace(/_/g, " ").trim();
+    if (desc) objectsObj[id] = { name: name || id, description: desc };
+  });
+
   if (!Array.isArray(raw.scenes) || raw.scenes.length < 5) {
     throw new Error(`Invalid scene list (got ${raw.scenes?.length ?? 0}, expected ~${targetScenes})`);
   }
@@ -270,9 +288,11 @@ function sanitizeAndSave(raw: GeneratedStory, cfg: AppConfig, targetScenes: numb
     }
     prevMotion = motion;
 
-    // Keep visual_prompt literal and untouched (only strip underscores and enforce <= 2 lines)
+    // Preserve underscores inside @alias tokens, strip underscores everywhere else, enforce <= 2 lines
     const lines = String(s.visual_prompt ?? "")
+      .replace(/(^|\s)@([a-zA-Z0-9_]+)/g, (_m, sp: string, id: string) => `${sp}\u0000${id.toLowerCase()}\u0001`)
       .replace(/_/g, " ")
+      .replace(/\u0000([a-z0-9_]+)\u0001/g, "@$1")
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean)
@@ -307,6 +327,7 @@ function sanitizeAndSave(raw: GeneratedStory, cfg: AppConfig, targetScenes: numb
       palette: (raw.attributes?.palette || "warm gold, soft teal, cream").replace(/_/g, " ").trim(),
       setting: (raw.attributes?.setting || "sunlit meadow").replace(/_/g, " ").trim(),
     },
+    ...(Object.keys(objectsObj).length > 0 ? { objects: objectsObj } : {}),
     scenes: cleanScenes,
   };
 
@@ -349,22 +370,27 @@ ${used.map((t) => `- ${t}`).join("\n") || "- (none)"}
 Available voice presets for "narrator" and each character's "voice.speaker":
 ${voiceSummary}
 
-Design a story-specific cast (2-4 characters) tailored to THIS tale. For each character choose:
-- "id": lowercase snake_case
-- "name": character name
-- "species": concrete noun (e.g. "orange tabby kitten", "tiny wooden toy boat", "little girl", "red robin", "golden puppy")
+Design a story-specific cast (2-4 characters) tailored to THIS tale. Each character "id" becomes an "@<id>" alias you MUST use in "visual_prompt" (we automatically replace "@<id>" with "visual_lock" at render time!). For each character choose:
+- "id": lowercase snake_case alias (e.g. "rory", "ember")
+- "name": character name (used in narration only, never in visual_prompt)
+- "species": concrete noun (e.g. "orange tabby kitten", "little girl", "golden lion cub")
 - "framing": "storybook_portrait" (for expressive characters/animals/kids), or "scenic_object" (for natural elements/objects)
-- "visual_lock": concise 4-7 word CONCRETE appearance (e.g. "small tabby kitten, blue scarf")
+- "visual_lock": concise 3-6 word CONCRETE appearance with 1 distinct color/accessory (e.g. "cute golden lion cub, red scarf") — avoid conflicting colors
 - "seed_base": integer like 6100, 6400, 6700
 - "voice": { "speaker": "<preset from list above>", "lengthScale": 1.05-1.22, "pitch": 0.92-1.16 } (keep narrator gentle & slow around scale 1.17-1.18; cute kid voices warm & sweet around pitch 1.10-1.16, scale 1.06-1.10; warm elders around pitch 0.92-0.96, scale 1.18-1.22)
 
+Also define 2-5 recurring story "objects" (key props/landmarks/vehicles like a lantern, bridge, cloud, bell, wagon). Each object "id" becomes an "@<id>" alias you MUST use in "visual_prompt":
+- "id": lowercase snake_case alias (distinct from cast ids, e.g. "golden_cloud", "wish_bell")
+- "name": short plain name (e.g. "golden cloud")
+- "description": concise 3-5 concrete words (e.g. "glowing golden cloud")
+
 Write EXACTLY ${targetScenes} cohesive scenes:
-- Narration: 1-2 sweet, gentle, unhurried read-aloud sentences, 11-16 words per scene with adorable cozy charm (tiny smiles, soft sparkles, cheerful wonder). Include 2-3 kid prompts ("Can you spot it?", "Let's count: one, two, three!").
+- Narration: 1-2 sweet, gentle, unhurried read-aloud sentences, 11-16 words per scene with adorable cozy charm. NEVER put "@alias" in narration — always use real names ("Rory") and natural words! Include 2-3 kid prompts ("Can you spot it?", "Let's count: one, two, three!").
 - NEVER use elongated spellings like "hmmmm", "shhh", "mmm", "brrr", "zzz" in narration (write "hmm", "hum", "hush", "aw", "burr" so TTS reads naturally).
 - Each scene sets "characters": ["id"] (MAX 1 id per scene, or omit for scenic-only shots) and "speaker": "narrator_f" | "narrator_m" | cast id.
-- "visual_prompt" MUST literally show what the narration says! STRICTLY 2 short lines (<=26 words total), NO underscores, NO character proper names, NO words like "storybook", "frame", "panel", "comic", or "still", positive descriptive words only:
-  - Line 1: shot distance + angle + exact cute cheerful subject with 1 distinct accessory + position + action matching narration (always show the story's key object/landmark clearly when relevant).
-  - Line 2: lighting, simple background depth, smooth matte 3d cartoon look, time of day.
+- "visual_prompt" MUST use "@<alias>" tokens for characters and recurring objects so they stay 100% consistent across scenes! STRICTLY 2 short lines (<=22 words before alias expansion), NO underscores except inside "@alias", NO character proper names, NO words like "storybook", "frame", "panel", "comic", or "still", positive descriptive words only:
+  - Line 1: shot distance + angle + "@char_id" (if character shot) + position + action + "@object_id" matching narration.
+  - Line 2: lighting, simple background depth, time of day.
 - "sfx": sprinkle cute sounds from ./assets/sfx/{page_flip,chime,pop,whoosh,sparkle,magic,jingle}.wav.
 - "motion": vary across neighboring scenes ("zoom_in" | "zoom_out" | "pan_left" | "pan_right").
 
@@ -378,7 +404,8 @@ Return ONLY valid JSON:
   "moral": "1 warm sentence",
   "attributes": { "art_style": "cute 3d cartoon animation, cheerful playful look", "palette": "color 1, color 2, color 3", "setting": "4-7 word setting" },
   "cast": [ ... ],
-  "scenes": [ { "id": 1, "speaker": "...", "characters": ["..."], "view": "...", "narration": "...", "visual_prompt": "Line 1.\\nLine 2.", "sfx": "...", "motion": "zoom_in", "duration_sec": 6 } ]
+  "objects": [ { "id": "golden_cloud", "name": "golden cloud", "description": "glowing golden cloud" } ],
+  "scenes": [ { "id": 1, "speaker": "...", "characters": ["..."], "view": "scenic", "narration": "...", "visual_prompt": "Line 1.\\nLine 2.", "sfx": "...", "motion": "zoom_in", "duration_sec": 6 } ]
 }`;
 
     console.log(`\n[GEMINI] Generating story ${i + 1}/${count} (${targetScenes} scenes)...`);

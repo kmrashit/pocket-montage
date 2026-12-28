@@ -225,7 +225,7 @@ async function handleRegenScene(slug: string, req: Request): Promise<Response> {
   writeJson(sbPath, sb);
 
   const castMap = loadCast(join(dir, "cast.json"));
-  const { prompt, negative } = buildImagePrompt(cfg.image, scene as Scene, castMap, sb.attributes, sb.title);
+  const { prompt, negative } = buildImagePrompt(cfg.image, scene as Scene, castMap, sb.attributes, sb.title, sb.objects);
   const resolution = sb.resolution ?? "1080x1920";
   const [rw = 1080, rh = 1920] = resolution.split("x").map(Number);
   const isPortrait = rh > rw;

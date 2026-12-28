@@ -1,11 +1,27 @@
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "fs";
-import { join, resolve } from "path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "fs";
+import { dirname, join, resolve } from "path";
 import { ROOT_DIR, SLUG_RE, STORIES_DIR } from "../core/config.ts";
 import { readJson } from "../core/fs.ts";
 
 const ENV_PATH = join(ROOT_DIR, ".env");
+const OUTBOX_PATH = join(ROOT_DIR, "local", "telegram-outbox.json");
 const UI_API = process.env.PM_UI_API ?? "http://127.0.0.1:3456";
 const MAX_BOT_FILE_BYTES = 49 * 1024 * 1024; // Telegram Bot API 50 MB upload cap
+
+export type BundlePart = "video" | "thumbnail" | "srt" | "description";
+
+export interface OutboxItem {
+  id: string;
+  kind: "bundle" | "message";
+  projectDir?: string;
+  sentParts?: BundlePart[];
+  text?: string;
+  attempts: number;
+  createdAt: string;
+  lastAttemptAt?: string;
+  nextRetryAt: number;
+  lastError?: string;
+}
 
 export interface TelegramConfig {
   token: string;
@@ -68,6 +84,96 @@ function tgUrl(token: string, method: string): string {
   return `https://api.telegram.org/bot${token}/${method}`;
 }
 
+function scrubToken(msg: string, token: string): string {
+  return token ? msg.replaceAll(token, "<redacted>") : msg;
+}
+
+function readOutbox(): OutboxItem[] {
+  if (!existsSync(OUTBOX_PATH)) return [];
+  try {
+    const parsed = JSON.parse(readFileSync(OUTBOX_PATH, "utf-8"));
+    return Array.isArray(parsed) ? (parsed as OutboxItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeOutbox(items: OutboxItem[]): void {
+  mkdirSync(dirname(OUTBOX_PATH), { recursive: true });
+  const tmp = `${OUTBOX_PATH}.tmp`;
+  writeFileSync(tmp, JSON.stringify(items, null, 2) + "\n", "utf-8");
+  renameSync(tmp, OUTBOX_PATH);
+}
+
+function retryDelayMs(attempts: number): number {
+  return Math.min(300_000, 30_000 * 2 ** Math.min(4, Math.max(0, attempts - 1)));
+}
+
+function isFatalTgError(description?: string): boolean {
+  if (!description) return false;
+  return /\b(chat not found|bot was blocked|user is deactivated|forbidden|not enough rights|file is too big|wrong file identifier)\b/i.test(
+    description,
+  );
+}
+
+export function enqueueOutboxBundle(
+  projectDir: string,
+  sentParts: BundlePart[],
+  lastError: string,
+  token = "",
+): OutboxItem {
+  const normDir = resolve(ROOT_DIR, projectDir);
+  const items = readOutbox();
+  const now = new Date().toISOString();
+  const safeErr = scrubToken(lastError, token).slice(0, 240);
+  const existing = items.find((i) => i.kind === "bundle" && i.projectDir && resolve(ROOT_DIR, i.projectDir) === normDir);
+  if (existing) {
+    existing.sentParts = Array.from(new Set([...(existing.sentParts ?? []), ...sentParts]));
+    existing.attempts += 1;
+    existing.lastAttemptAt = now;
+    existing.nextRetryAt = Date.now() + retryDelayMs(existing.attempts);
+    existing.lastError = safeErr;
+    writeOutbox(items);
+    return existing;
+  }
+  const item: OutboxItem = {
+    id: `bundle:${normDir.split("/").pop() ?? Date.now()}`,
+    kind: "bundle",
+    projectDir: normDir,
+    sentParts: Array.from(new Set(sentParts)),
+    attempts: 1,
+    createdAt: now,
+    lastAttemptAt: now,
+    nextRetryAt: Date.now() + retryDelayMs(1),
+    lastError: safeErr,
+  };
+  items.push(item);
+  writeOutbox(items);
+  return item;
+}
+
+export function enqueueOutboxMessage(text: string, lastError: string, token = ""): OutboxItem {
+  const items = readOutbox();
+  const now = new Date().toISOString();
+  const item: OutboxItem = {
+    id: `msg:${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    kind: "message",
+    text,
+    attempts: 1,
+    createdAt: now,
+    lastAttemptAt: now,
+    nextRetryAt: Date.now() + retryDelayMs(1),
+    lastError: scrubToken(lastError, token).slice(0, 240),
+  };
+  items.push(item);
+  writeOutbox(items);
+  return item;
+}
+
+export function listTelegramOutbox(): OutboxItem[] {
+  return readOutbox();
+}
+
 export async function tgCall<T = unknown>(
   token: string,
   method: string,
@@ -85,7 +191,7 @@ export async function tgCall<T = unknown>(
     });
     return (await res.json()) as { ok: boolean; result?: T; description?: string };
   } catch (err) {
-    return { ok: false, description: err instanceof Error ? err.message : String(err) };
+    return { ok: false, description: scrubToken(err instanceof Error ? err.message : String(err), token) };
   } finally {
     clearTimeout(timer);
   }
@@ -93,7 +199,7 @@ export async function tgCall<T = unknown>(
 
 export async function sendTelegramMessage(
   text: string,
-  opts?: { token?: string; chatId?: string },
+  opts?: { token?: string; chatId?: string; queueOnFail?: boolean },
 ): Promise<boolean> {
   const cfg = loadTelegramConfig();
   const token = opts?.token ?? cfg?.token ?? "";
@@ -107,11 +213,17 @@ export async function sendTelegramMessage(
   }
   chunks.push(rest);
   let okAll = true;
-  for (const chunk of chunks) {
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i]!;
     const res = await tgCall(token, "sendMessage", { chat_id: chatId, text: chunk, disable_web_page_preview: true });
     if (!res.ok) {
-      console.warn(`[TG] sendMessage failed: ${res.description ?? "unknown"}`);
+      const errMsg = scrubToken(res.description ?? "unknown", token);
+      console.warn(`[TG] sendMessage failed: ${errMsg}`);
+      if (opts?.queueOnFail && !isFatalTgError(errMsg)) {
+        enqueueOutboxMessage(chunks.slice(i).join(""), errMsg, token);
+      }
       okAll = false;
+      break;
     }
   }
   return okAll;
@@ -124,15 +236,15 @@ async function sendFile(
   field: "video" | "photo" | "document",
   filePath: string,
   caption?: string,
-): Promise<boolean> {
-  if (!existsSync(filePath)) return false;
+): Promise<{ ok: boolean; error?: string; fatal?: boolean }> {
+  if (!existsSync(filePath)) return { ok: false, error: `Missing file: ${filePath}`, fatal: true };
   const size = statSync(filePath).size;
   if (size > MAX_BOT_FILE_BYTES) {
     await sendTelegramMessage(
       `Skipped ${filePath.split("/").pop()} (${(size / 1024 / 1024).toFixed(1)} MB) — exceeds Telegram's 50 MB Bot API limit.`,
       { token, chatId },
     );
-    return false;
+    return { ok: false, error: "Exceeds 50 MB limit", fatal: true };
   }
   const form = new FormData();
   form.append("chat_id", chatId);
@@ -140,28 +252,64 @@ async function sendFile(
   if (caption) form.append("caption", caption.slice(0, 1024));
   if (method === "sendVideo") form.append("supports_streaming", "true");
 
-  const res = await fetch(tgUrl(token, method), { method: "POST", body: form });
-  const data = (await res.json()) as { ok: boolean; description?: string };
-  if (!data.ok) {
-    console.warn(`[TG] ${method} failed (${filePath}): ${data.description ?? "unknown"}`);
-    return false;
+  const controller = new AbortController();
+  const timeoutMs = method === "sendVideo" ? 120_000 : 45_000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(tgUrl(token, method), { method: "POST", body: form, signal: controller.signal });
+    const data = (await res.json()) as { ok: boolean; description?: string };
+    if (!data.ok) {
+      const errMsg = scrubToken(data.description ?? `HTTP ${res.status}`, token);
+      console.warn(`[TG] ${method} failed (${filePath}): ${errMsg}`);
+      return { ok: false, error: errMsg, fatal: isFatalTgError(errMsg) };
+    }
+    return { ok: true };
+  } catch (err) {
+    const errMsg = scrubToken(err instanceof Error ? err.message : String(err), token);
+    console.warn(`[TG] ${method} failed (${filePath}): ${errMsg}`);
+    return { ok: false, error: errMsg, fatal: false };
+  } finally {
+    clearTimeout(timer);
   }
-  return true;
 }
 
 export async function sendBundleToTelegram(
   projectDir: string,
-  opts?: { token?: string; chatId?: string; force?: boolean },
-): Promise<{ ok: boolean; message: string }> {
+  opts?: {
+    token?: string;
+    chatId?: string;
+    force?: boolean;
+    skipParts?: BundlePart[];
+    queueOnFail?: boolean;
+    fromOutbox?: boolean;
+  },
+): Promise<{ ok: boolean; message: string; queued?: boolean; sentParts?: BundlePart[]; fatal?: boolean }> {
   const cfg = loadTelegramConfig();
   const token = opts?.token ?? cfg?.token ?? "";
   const chatId = opts?.chatId ?? cfg?.chatId ?? "";
-  if (!token || !chatId) return { ok: false, message: "Telegram token or chat ID not configured in .env" };
-  if (!opts?.force && cfg && !cfg.autoSend) return { ok: false, message: "Auto-send disabled (PM_TG_AUTO_SEND=0)" };
+  if (!token || !chatId) return { ok: false, message: "Telegram token or chat ID not configured in .env", fatal: true };
+  if (!opts?.force && !opts?.fromOutbox && cfg && !cfg.autoSend) {
+    return { ok: false, message: "Auto-send disabled (PM_TG_AUTO_SEND=0)", fatal: true };
+  }
 
   const absDir = resolve(ROOT_DIR, projectDir);
   const outDir = join(absDir, "out");
-  if (!existsSync(outDir)) return { ok: false, message: `Missing output folder: ${outDir}` };
+  if (!existsSync(outDir)) return { ok: false, message: `Missing output folder: ${outDir}`, fatal: true };
+
+  // Keep strict FIFO order: if earlier items are already held, queue this behind them instead of jumping ahead.
+  if (!opts?.fromOutbox && !opts?.force && opts?.queueOnFail !== false) {
+    const pending = readOutbox();
+    if (pending.some((it) => it.kind === "bundle" && (!it.projectDir || resolve(ROOT_DIR, it.projectDir) !== absDir))) {
+      const titleFallback = absDir.split("/").pop() ?? "story";
+      enqueueOutboxBundle(absDir, [], "Queued behind earlier held Telegram item", token);
+      return {
+        ok: false,
+        queued: true,
+        sentParts: [],
+        message: `Queued "${titleFallback}" behind earlier held Telegram items (strict FIFO order)`,
+      };
+    }
+  }
 
   const meta = readJson<StoryMetadata>(join(outDir, "metadata.json"));
   const files = readdirSync(outDir);
@@ -170,29 +318,154 @@ export async function sendBundleToTelegram(
   const thumbName = meta?.thumbnail ?? files.find((f) => f.endsWith("_thumb.jpg") || f.endsWith(".jpg"));
   const title = meta?.title ?? absDir.split("/").pop() ?? "story";
 
-  const sent: string[] = [];
-  if (videoName && existsSync(join(outDir, videoName))) {
-    const cap = [`🎬 ${title}`, meta?.duration_sec ? `${meta.duration_sec.toFixed(1)}s` : "", meta?.resolution ?? "", meta?.theme ?? ""]
-      .filter(Boolean)
-      .join(" · ");
-    if (await sendFile(token, chatId, "sendVideo", "video", join(outDir, videoName), cap)) sent.push("video");
-  }
-  if (thumbName && existsSync(join(outDir, thumbName))) {
-    if (await sendFile(token, chatId, "sendPhoto", "photo", join(outDir, thumbName), `Thumbnail: ${title}`)) sent.push("thumbnail");
-  }
-  if (srtName && existsSync(join(outDir, srtName))) {
-    if (await sendFile(token, chatId, "sendDocument", "document", join(outDir, srtName), `Subtitles (SRT): ${title}`)) sent.push("srt");
+  const skip = new Set<BundlePart>(opts?.skipParts ?? []);
+  const sent: BundlePart[] = [...skip];
+  const newlySent: BundlePart[] = [];
+  const transientFailures: string[] = [];
+
+  const attemptFile = async (
+    part: BundlePart,
+    method: "sendVideo" | "sendPhoto" | "sendDocument",
+    field: "video" | "photo" | "document",
+    fileName: string | undefined,
+    caption: string,
+  ) => {
+    if (skip.has(part) || !fileName) return;
+    const filePath = join(outDir, fileName);
+    if (!existsSync(filePath)) return;
+    const r = await sendFile(token, chatId, method, field, filePath, caption);
+    if (r.ok) {
+      sent.push(part);
+      newlySent.push(part);
+    } else if (!r.fatal) {
+      transientFailures.push(`${part}: ${r.error ?? "failed"}`);
+    }
+  };
+
+  const cap = [`🎬 ${title}`, meta?.duration_sec ? `${meta.duration_sec.toFixed(1)}s` : "", meta?.resolution ?? "", meta?.theme ?? ""]
+    .filter(Boolean)
+    .join(" · ");
+  await attemptFile("video", "sendVideo", "video", videoName, cap);
+  await attemptFile("thumbnail", "sendPhoto", "photo", thumbName, `Thumbnail: ${title}`);
+  await attemptFile("srt", "sendDocument", "document", srtName, `Subtitles (SRT): ${title}`);
+
+  if (!skip.has("description")) {
+    const descParts = [
+      `📌 Title:\n${title}`,
+      meta?.description ? `📝 Description:\n${meta.description}` : "",
+      meta?.tags?.length ? `🏷 Tags:\n${meta.tags.join(", ")}` : "",
+      `👶 Made for Kids: ${meta?.madeForKids === false ? "No" : "Yes"}`,
+    ].filter(Boolean);
+    const okDesc = await sendTelegramMessage(descParts.join("\n\n"), { token, chatId });
+    if (okDesc) {
+      sent.push("description");
+      newlySent.push("description");
+    } else {
+      transientFailures.push("description: sendMessage failed");
+    }
   }
 
-  const descParts = [
-    `📌 Title:\n${title}`,
-    meta?.description ? `📝 Description:\n${meta.description}` : "",
-    meta?.tags?.length ? `🏷 Tags:\n${meta.tags.join(", ")}` : "",
-    `👶 Made for Kids: ${meta?.madeForKids === false ? "No" : "Yes"}`,
-  ].filter(Boolean);
-  if (await sendTelegramMessage(descParts.join("\n\n"), { token, chatId })) sent.push("description");
+  const shouldQueue = opts?.queueOnFail !== false && !opts?.fromOutbox;
+  if (transientFailures.length > 0) {
+    const errSummary = transientFailures.join("; ");
+    if (shouldQueue) {
+      enqueueOutboxBundle(absDir, sent, errSummary, token);
+      return {
+        ok: false,
+        queued: true,
+        sentParts: sent,
+        message: `Held "${title}" in Telegram outbox (${errSummary}) — will auto-send when back online`,
+      };
+    }
+    return {
+      ok: false,
+      sentParts: sent,
+      message: `Failed remaining parts for "${title}": ${errSummary}`,
+    };
+  }
 
-  return { ok: sent.length > 0, message: sent.length > 0 ? `Sent ${sent.join(", ")} for "${title}"` : "Nothing was sent" };
+  const uniqueSent = Array.from(new Set(sent));
+  const summaryParts = newlySent.length > 0 ? newlySent : uniqueSent;
+  return {
+    ok: uniqueSent.length > 0,
+    sentParts: uniqueSent,
+    message: summaryParts.length > 0 ? `Sent ${summaryParts.join(", ")} for "${title}"` : "Nothing was sent",
+  };
+}
+
+let flushingOutbox = false;
+
+export async function flushTelegramOutbox(opts?: { token?: string; chatId?: string; force?: boolean }): Promise<{
+  sent: number;
+  remaining: number;
+}> {
+  if (flushingOutbox) return { sent: 0, remaining: readOutbox().length };
+  const cfg = loadTelegramConfig();
+  const token = opts?.token ?? cfg?.token ?? "";
+  const chatId = opts?.chatId ?? cfg?.chatId ?? "";
+  if (!token || !chatId) return { sent: 0, remaining: readOutbox().length };
+
+  const items = readOutbox();
+  if (items.length === 0) return { sent: 0, remaining: 0 };
+
+  flushingOutbox = true;
+  let sentCount = 0;
+  try {
+    const now = Date.now();
+    const keep: OutboxItem[] = [];
+    for (let idx = 0; idx < items.length; idx++) {
+      const item = items[idx]!;
+      // Preserve strict FIFO ordering: wait for the head item before sending later ones.
+      if (!opts?.force && item.nextRetryAt > now) {
+        keep.push(...items.slice(idx));
+        break;
+      }
+      if (item.kind === "message" && item.text) {
+        const ok = await sendTelegramMessage(item.text, { token, chatId });
+        if (ok) {
+          sentCount += 1;
+          console.log(`[TG] Outbox delivered message ${item.id}`);
+          continue;
+        }
+        item.attempts += 1;
+        item.lastAttemptAt = new Date().toISOString();
+        item.nextRetryAt = Date.now() + retryDelayMs(item.attempts);
+        keep.push(item, ...items.slice(idx + 1));
+        break;
+      }
+      if (item.kind === "bundle" && item.projectDir) {
+        const res = await sendBundleToTelegram(item.projectDir, {
+          token,
+          chatId,
+          fromOutbox: true,
+          skipParts: item.sentParts ?? [],
+          queueOnFail: false,
+        });
+        if (res.ok || res.fatal) {
+          if (res.ok) {
+            sentCount += 1;
+            console.log(`[TG] Outbox delivered ${item.id}: ${res.message}`);
+          } else {
+            console.warn(`[TG] Outbox dropped ${item.id}: ${res.message}`);
+          }
+          continue;
+        }
+        item.sentParts = res.sentParts ?? item.sentParts ?? [];
+        item.attempts += 1;
+        item.lastAttemptAt = new Date().toISOString();
+        item.nextRetryAt = Date.now() + retryDelayMs(item.attempts);
+        item.lastError = scrubToken(res.message, token).slice(0, 240);
+        keep.push(item, ...items.slice(idx + 1));
+        console.log(`[TG] Outbox retry scheduled for ${item.id} (attempt ${item.attempts}): ${item.lastError}`);
+        break;
+      }
+      // Drop malformed entry
+    }
+    writeOutbox(keep);
+    return { sent: sentCount, remaining: keep.length };
+  } finally {
+    flushingOutbox = false;
+  }
 }
 
 function listStoriesSummary(): Array<{ slug: string; title: string; status: string; pct: number; hasVideo: boolean }> {
@@ -261,6 +534,7 @@ const HELP_TEXT = [
   "/continue [slug] — Resume last paused story (or given slug)",
   "/stories — List stories & status",
   "/send <slug> — Send video + thumbnail + SRT + description",
+  "/outbox — Show & retry held Telegram sends",
   "/help — Show this menu",
 ].join("\n");
 
@@ -333,6 +607,27 @@ async function handleCommand(token: string, chatId: string, text: string): Promi
     await sendTelegramMessage(result.ok ? `✅ ${result.message}` : `⚠️ ${result.message}`, { token, chatId });
     return;
   }
+  if (cmd === "/outbox") {
+    const items = listTelegramOutbox();
+    if (!items.length) {
+      await sendTelegramMessage("Outbox is empty — nothing held.", { token, chatId });
+      return;
+    }
+    const lines = items.map((it) => {
+      const done = (it.sentParts ?? []).join(", ") || "none";
+      return `• ${it.id} (tries: ${it.attempts}, sent: ${done})${it.lastError ? `\n  last: ${it.lastError}` : ""}`;
+    });
+    await sendTelegramMessage(`Held Telegram items (${items.length}):\n${lines.join("\n")}\n\nRetrying now...`, {
+      token,
+      chatId,
+    });
+    const flushed = await flushTelegramOutbox({ token, chatId, force: true });
+    await sendTelegramMessage(`Outbox flush done: sent ${flushed.sent}, remaining ${flushed.remaining}.`, {
+      token,
+      chatId,
+    });
+    return;
+  }
   await sendTelegramMessage("Unknown command. Send /help for available commands.", { token, chatId });
 }
 
@@ -343,14 +638,18 @@ export async function runTelegramBot(): Promise<void> {
     process.exit(1);
   }
   let allowedChatId = cfg.chatId;
-  const me = await tgCall<{ username?: string }>(cfg.token, "getMe");
-  if (!me.ok) {
-    console.error(`[TG] getMe failed: ${me.description ?? "unknown"}`);
-    process.exit(1);
+  let me: { ok: boolean; result?: { username?: string }; description?: string } = { ok: false };
+  while (!me.ok) {
+    me = await tgCall<{ username?: string }>(cfg.token, "getMe");
+    if (!me.ok) {
+      console.warn(`[TG] getMe failed (${scrubToken(me.description ?? "unknown", cfg.token)}); retrying in 10s...`);
+      await Bun.sleep(10_000);
+    }
   }
   console.log(`[TG] Bot @${me.result?.username ?? "unknown"} online. Authorized chat: ${allowedChatId || "(waiting for first message)"}`);
 
   if (allowedChatId) {
+    await flushTelegramOutbox({ token: cfg.token, chatId: allowedChatId, force: true });
     await sendTelegramMessage("hi — pocket-montage bot is online! Send /help for commands.", {
       token: cfg.token,
       chatId: allowedChatId,
@@ -364,6 +663,7 @@ export async function runTelegramBot(): Promise<void> {
       { command: "continue", description: "Resume paused story from last done" },
       { command: "stories", description: "List stories & progress" },
       { command: "send", description: "Send video + SRT + thumb + description" },
+      { command: "outbox", description: "Show & retry held Telegram sends" },
       { command: "help", description: "Show command help" },
     ],
   });
@@ -374,6 +674,9 @@ export async function runTelegramBot(): Promise<void> {
     if (!res.ok) {
       await Bun.sleep(4000);
       continue;
+    }
+    if (allowedChatId && readOutbox().length > 0) {
+      await flushTelegramOutbox({ token: cfg.token, chatId: allowedChatId });
     }
     for (const upd of res.result ?? []) {
       offset = upd.update_id + 1;

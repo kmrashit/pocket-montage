@@ -42,6 +42,7 @@ export function buildPendingImageJobs(opts: {
       opts.cast,
       opts.storyboard.attributes,
       opts.storyboard.title,
+      opts.storyboard.objects,
     );
 
     if (opts.isCandMode) {

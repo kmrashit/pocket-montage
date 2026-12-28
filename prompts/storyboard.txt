@@ -27,8 +27,9 @@ Framing:
 - MAX 1 id in "characters" per scene (alternate characters across scenes for groups).
 - Set view="scenic" for all scenes and let visual_prompt pick the best natural camera angle (front, 3/4, close-up, wide, side, or back only when the story calls for it). Show expressive cute faces freely!
 
-visual_prompt (2 short natural lines, <=32 words total, NO character names, NO underscores, NO hoodie/cloak for animals, positive quality words only):
-- Line 1: distance + view + placement + gaze + cute rounded proportions/tiny charming prop/color + adorable action.
-- Line 2: foreground/background depth, soft cozy pastel glow, plush smooth matte 3d textures, sparkling charming details, time of day.
+visual_prompt (2 short natural lines, <=24 words before alias expansion, NO character proper names, NO words like "storybook"/"frame"/"panel"/"comic"/"still", positive quality words only):
+- Use @<cast_id> aliases for characters and @<object_id> aliases for recurring objects (defined in top-level "objects": { "<id>": { "name": "...", "description": "3-5 concrete words" } }). Keep narration natural (NO @alias in narration).
+- Line 1: shot distance + angle + @char_id (if character shot) + placement + action + @object_id matching narration.
+- Line 2: lighting, foreground/background depth, time of day.
 
 Story: {{storyPrompt}}

@@ -40,7 +40,7 @@
         "pitch": 0.99
       },
       "girl_1": {
-        "model": "./models/tts/en_GB-alba-medium.onnx",
+        "model": "./models/tts/en_US-kristin-medium.onnx",
         "lengthScale": 1.08,
         "pitch": 1.12
       },
@@ -55,7 +55,7 @@
         "pitch": 1.12
       },
       "boy_2": {
-        "model": "./models/tts/en_GB-alba-medium.onnx",
+        "model": "./models/tts/en_US-kristin-medium.onnx",
         "lengthScale": 1.08,
         "pitch": 1.1
       },
@@ -85,7 +85,7 @@
         "pitch": 1.06
       },
       "cheerful_f": {
-        "model": "./models/tts/en_GB-alba-medium.onnx",
+        "model": "./models/tts/en_US-kristin-medium.onnx",
         "lengthScale": 1.06,
         "pitch": 1.08
       }

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "fs";
 import { join, resolve } from "path";
 import { hashSeed } from "../core/text.ts";
-import type { CastMember, ImageConfig, Scene, StoryAttributes } from "../core/types.ts";
+import type { CastMember, ImageConfig, Scene, StoryAttributes, StoryObject } from "../core/types.ts";
 
 export type CameraView = "back" | "top" | "side_hoodie" | "over_shoulder" | "scenic";
 export type CharacterGroup = "animals" | "weather" | "fruits" | "friends";
@@ -235,10 +235,54 @@ const LOCK_FILLER_WORDS = new Set([
 ]);
 
 /**
+ * Expands @alias placeholders in visual_prompt using cast visual_lock and storyboard object descriptions.
+ * First occurrence expands to the full concrete visual description; repeated occurrences inside the
+ * same scene collapse to a short noun so CLIP tokens aren't wasted. Unknown @tokens are stripped cleanly.
+ */
+export function expandAliases(
+  raw: string,
+  cast: Record<string, CastMember>,
+  objects?: Record<string, StoryObject>,
+): { text: string; expandedCastIds: Set<string>; expandedObjectIds: Set<string> } {
+  const expandedCastIds = new Set<string>();
+  const expandedObjectIds = new Set<string>();
+  const objMap: Record<string, StoryObject> = {};
+  for (const [k, v] of Object.entries(objects ?? {})) {
+    objMap[k.toLowerCase()] = v;
+  }
+
+  const text = raw
+    .replace(/@([a-z0-9_]+)/gi, (_match, rawId: string) => {
+      const id = rawId.toLowerCase();
+      const member = cast[id];
+      if (member) {
+        if (expandedCastIds.has(id)) {
+          return (member.species ?? member.name ?? "").replace(/_/g, " ").trim();
+        }
+        expandedCastIds.add(id);
+        return (member.visual_lock ?? member.species ?? member.name ?? "").replace(/_/g, " ").trim();
+      }
+      const obj = objMap[id];
+      if (obj) {
+        if (expandedObjectIds.has(id)) {
+          return (obj.name ?? "").replace(/_/g, " ").trim();
+        }
+        expandedObjectIds.add(id);
+        return (obj.description ?? obj.name ?? "").replace(/_/g, " ").trim();
+      }
+      return "";
+    })
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\s+,/g, ",");
+
+  return { text, expandedCastIds, expandedObjectIds };
+}
+
+/**
  * Pure prompt assembler shared by both batch rendering and single-scene regeneration.
- * Orders subject/action first for SDXL-Lightning's CLIP encoders, injects only truly
- * missing character visual-lock details, and appends concise style/palette tokens
- * without narration noise or duplicated phrases.
+ * Expands @alias placeholders deterministically from cast/objects, orders subject/action
+ * first for SDXL-Lightning's CLIP encoders, injects only truly missing character visual-lock
+ * details, and appends concise style/palette tokens without narration noise or duplicates.
  */
 export function buildImagePrompt(
   imageCfg: Pick<ImageConfig, "stylePrefix" | "negativePrompt" | "seedBase">,
@@ -246,6 +290,7 @@ export function buildImagePrompt(
   cast: Record<string, CastMember>,
   attributes?: StoryAttributes,
   storyTitle?: string,
+  objects?: Record<string, StoryObject>,
 ): { prompt: string; negative: string; seedBase: number } {
   const imgPrompts = loadImagePrompts(imageCfg.stylePrefix ?? "", imageCfg.negativePrompt ?? "");
   const parts: string[] = [];
@@ -253,7 +298,8 @@ export function buildImagePrompt(
   const negParts: string[] = [];
   if (imgPrompts.negativePrompt) negParts.push(imgPrompts.negativePrompt);
 
-  const sceneVisual = formatVisualPromptForSd(scene.visual_prompt);
+  const expanded = expandAliases(scene.visual_prompt ?? "", cast, objects);
+  const sceneVisual = formatVisualPromptForSd(expanded.text);
   if (sceneVisual) parts.push(sceneVisual);
   const sceneLower = sceneVisual.toLowerCase();
 
@@ -279,7 +325,9 @@ export function buildImagePrompt(
     };
 
     for (const m of members) {
-      if (m.visual_lock?.trim()) pushMissingLock(m.visual_lock.trim());
+      if (!expanded.expandedCastIds.has(m.id.toLowerCase()) && m.visual_lock?.trim()) {
+        pushMissingLock(m.visual_lock.trim());
+      }
       if (m.negative_prompt) negParts.push(m.negative_prompt);
     }
     if (typeof primary.seed_base === "number") seedBase = primary.seed_base + scene.id * 10;
