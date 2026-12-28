@@ -569,11 +569,17 @@ function updateMetrics(m, job) {
     $("jobVal").textContent = job.slug;
     $("jobBar").className = pausing ? "bar warn" : "bar blue";
     $("jobBar").firstElementChild.style.width = (job.progressPct || 0) + "%";
-    const storyMatch = stories.find((s) => s.slug === job.slug) || (selectedDetail?.slug === job.slug ? selectedDetail : null);
+    const isRemoteRegen = job.kind === "regen-scene";
+    const storyMatch = !isRemoteRegen ? (stories.find((s) => s.slug === job.slug) || (selectedDetail?.slug === job.slug ? selectedDetail : null)) : null;
     const timing = storyMatch ? estimateStoryTiming(storyMatch, selectedDetail?.slug === job.slug ? selectedDetail : null) : null;
-    const elapsedLive = timing?.elapsedSec ?? Math.max(0, Math.floor((Date.now() - job.startedAtMs) / 1000));
-    const etaPart = timing?.etaSec !== null && timing?.etaSec !== undefined ? ` · ETA ~${fmtDur(timing.etaSec)}` : "";
-    const child = job.child ? `${job.child.comm} ${job.child.rssMB}MB · ${fmtDur(elapsedLive)}` : `pid=${job.pid} · ${fmtDur(elapsedLive)}`;
+    const elapsedLive = isRemoteRegen
+      ? Math.max(0, Math.floor((Date.now() - job.startedAtMs) / 1000))
+      : (timing?.elapsedSec ?? Math.max(0, Math.floor((Date.now() - job.startedAtMs) / 1000)));
+    const etaVal = isRemoteRegen ? job.etaSec : timing?.etaSec;
+    const etaPart = etaVal !== null && etaVal !== undefined ? ` · ETA ~${fmtDur(etaVal)}` : "";
+    const child = isRemoteRegen
+      ? `${job.workerName || "remote"} · ${fmtDur(elapsedLive)}`
+      : (job.child ? `${job.child.comm} ${job.child.rssMB}MB · ${fmtDur(elapsedLive)}` : `pid=${job.pid} · ${fmtDur(elapsedLive)}`);
     $("jobSub").textContent = pausing ? "will pause after current step" : `${child}${etaPart}`;
     $("bannerBadge").className = pausing ? "badge paused" : "badge running";
     $("bannerDot").className = pausing ? "dot warn" : "dot live";
@@ -1143,8 +1149,7 @@ async function regenScene(sceneId, withEdits) {
   });
   const data = await res.json();
   if (!res.ok) { toast(data.error || "Re-render failed"); return; }
-  toast(`Re-rendering scene ${sceneId} (seed ${data.seed})...`);
-  activeTab = "logs";
+  toast(`Queued scene ${sceneId} on ${data.worker || "worker"} (seed ${data.seed})...`);
   renderDetail();
 }
 

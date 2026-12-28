@@ -53,7 +53,10 @@ interface ActiveJob {
   progressPct: number;
   message: string;
   startedAtMs: number;
+  etaSec?: number;
+  workerName?: string;
   proc?: ReturnType<typeof Bun.spawn>;
+  abort?: AbortController;
   child?: { pid: number; comm: string; rssMB: number; cpuPct: number } | null;
 }
 
@@ -293,7 +296,7 @@ function collectMetrics() {
   };
 }
 
-function syncJobState(): Omit<ActiveJob, "proc"> | null {
+function syncJobState(): Omit<ActiveJob, "proc" | "abort"> | null {
   if (!activeJob) return null;
   if (activeJob.status === "running") {
     if (activeJob.kind === "render") {
@@ -309,12 +312,12 @@ function syncJobState(): Omit<ActiveJob, "proc"> | null {
       }
       activeJob.child = getActiveChild(activeJob.pid);
     } else {
-      // regen-scene spawns sd-cli directly — never overwrite from stale state.json
+      // Remote regen-scene runs async via HTTP — never overwrite from stale state.json
       activeJob.pauseRequested = false;
-      activeJob.child = getProcStats(activeJob.pid);
+      activeJob.child = activeJob.abort ? null : getProcStats(activeJob.pid);
     }
   }
-  const { proc: _p, ...pub } = activeJob;
+  const { proc: _p, abort: _a, ...pub } = activeJob;
   return pub;
 }
 
@@ -1074,18 +1077,24 @@ const server = Bun.serve({
       return Response.json({ ok: true, slug: activeJob.slug, pausing: false });
     }
 
-    // Stop active render job (and any running inference child)
+    // Stop active render job (and any running inference child or remote regen-scene)
     if (req.method === "POST" && path === "/api/jobs/stop") {
-      if (!activeJob || activeJob.status !== "running" || !activeJob.proc) {
+      if (!activeJob || activeJob.status !== "running" || (!activeJob.proc && !activeJob.abort)) {
         return Response.json({ ok: false, error: "No running job" }, { status: 404 });
       }
       appendLog(activeJob.slug, "[UI] Stopping job...");
-      const child = getActiveChild(activeJob.pid);
-      if (child?.pid) {
-        try { process.kill(child.pid, "SIGTERM"); } catch {}
+      if (activeJob.abort) {
+        activeJob.abort.abort();
       }
-      activeJob.proc.kill();
+      if (activeJob.proc) {
+        const child = getActiveChild(activeJob.pid);
+        if (child?.pid) {
+          try { process.kill(child.pid, "SIGTERM"); } catch {}
+        }
+        activeJob.proc.kill();
+      }
       activeJob.status = "stopped";
+      activeJob.stage = "stopped";
       activeJob.message = "Stopped by user";
       return Response.json({ ok: true });
     }
@@ -1272,21 +1281,103 @@ const server = Bun.serve({
         const imgW = isPortrait ? (isPan ? (worker.portraitPanWidth ?? 576) : (worker.portraitWidth ?? 512)) : (isPan ? (worker.landscapePanWidth ?? 960) : (worker.landscapeWidth ?? 896));
         const imgH = isPortrait ? (worker.portraitHeight ?? 896) : (worker.landscapeHeight ?? 512);
 
-        const png = await generateRemoteImage(worker.url, {
-          prompt: promptParts.join(", "),
-          negativePrompt: "",
-          width: imgW,
-          height: imgH,
-          steps: worker.steps ?? cfg.image.steps,
-          cfgScale: worker.cfgScale ?? cfg.image.cfgScale,
-          seed: newSeed,
-          samplerName: worker.samplerName ?? cfg.image.samplingMethod,
-          scheduler: worker.scheduler ?? cfg.image.scheduler,
-        });
-        writeFileSync(outImg, png);
-        if (existsSync(staleClip)) rmSync(staleClip, { force: true });
-        storyLogs.set(slug, [`[REMOTE] ${worker.name} re-rendered scene ${tag} (${imgW}x${imgH}, seed=${newSeed}) -> ${Math.round(png.byteLength / 1024)} KB`]);
-        return Response.json({ ok: true, seed: newSeed, worker: worker.name, file: `scenes/scene_${tag}.png` });
+        const abort = new AbortController();
+        const startedAtMs = Date.now();
+        const estSec = Math.max(15, Math.round(((worker.steps ?? cfg.image.steps) / 4) * (isPortrait && imgW >= 512 ? 32 : 20)));
+        const rSteps = worker.steps ?? cfg.image.steps;
+        const rCfg = worker.cfgScale ?? cfg.image.cfgScale;
+        const rSampler = worker.samplerName ?? cfg.image.samplingMethod;
+        const rSched = worker.scheduler ?? cfg.image.scheduler;
+
+        storyLogs.set(slug, [
+          `[REMOTE] Offloading scene ${tag} to ${worker.name} (${worker.url})`,
+          `[REMOTE] ${imgW}x${imgH}, steps=${rSteps}, cfg=${rCfg}, ${rSampler}/${rSched}, seed=${newSeed}`,
+        ]);
+
+        const jobRef: ActiveJob = {
+          slug,
+          kind: "regen-scene",
+          pid: 0,
+          status: "running",
+          stage: "img",
+          progressPct: 8,
+          message: `Offloading scene ${tag} to ${worker.name} (0s / ~${estSec}s)...`,
+          startedAtMs,
+          etaSec: estSec,
+          workerName: worker.name,
+          abort,
+          child: null,
+        };
+        activeJob = jobRef;
+
+        const tick = setInterval(() => {
+          if (activeJob !== jobRef || jobRef.status !== "running") {
+            clearInterval(tick);
+            return;
+          }
+          const elapsed = Math.max(1, Math.round((Date.now() - startedAtMs) / 1000));
+          const ratio = Math.min(0.92, elapsed / estSec);
+          jobRef.progressPct = Math.max(8, Math.min(92, Math.round(8 + ratio * 84)));
+          jobRef.etaSec = Math.max(1, estSec - elapsed);
+          jobRef.message = `Offloading scene ${tag} to ${worker.name} (${elapsed}s / ~${estSec}s)...`;
+        }, 1000);
+
+        (async () => {
+          try {
+            const png = await generateRemoteImage(
+              worker.url,
+              {
+                prompt: promptParts.join(", "),
+                negativePrompt: "",
+                width: imgW,
+                height: imgH,
+                steps: rSteps,
+                cfgScale: rCfg,
+                seed: newSeed,
+                samplerName: rSampler,
+                scheduler: rSched,
+              },
+              15 * 60 * 1000,
+              abort.signal,
+            );
+            clearInterval(tick);
+            if (abort.signal.aborted) return;
+            writeFileSync(outImg, png);
+            if (existsSync(staleClip)) rmSync(staleClip, { force: true });
+            const sec = ((Date.now() - startedAtMs) / 1000).toFixed(1);
+            appendLog(slug, `[REMOTE] ${worker.name} finished scene ${tag} in ${sec}s (${Math.round(png.byteLength / 1024)} KB)`);
+            if (activeJob === jobRef) {
+              jobRef.status = "done";
+              jobRef.stage = "done";
+              jobRef.progressPct = 100;
+              jobRef.etaSec = 0;
+              jobRef.message = `Scene ${tag} updated via ${worker.name} (${sec}s)`;
+            }
+          } catch (err) {
+            clearInterval(tick);
+            const msg = err instanceof Error ? err.message : String(err);
+            if (abort.signal.aborted) {
+              appendLog(slug, `[REMOTE] Scene ${tag} cancelled.`);
+              if (activeJob === jobRef) {
+                jobRef.status = "stopped";
+                jobRef.stage = "stopped";
+                jobRef.message = `Scene ${tag} cancelled`;
+              }
+            } else {
+              appendLog(slug, `[REMOTE] Failed scene ${tag}: ${msg}`);
+              if (activeJob === jobRef) {
+                jobRef.status = "error";
+                jobRef.stage = "error";
+                jobRef.message = `Scene ${tag} failed: ${msg}`;
+              }
+            }
+          }
+        })();
+
+        return Response.json(
+          { ok: true, slug, sceneId, seed: newSeed, worker: worker.name, estSec, queued: true },
+          { status: 202 },
+        );
       }
 
       if (req.method === "POST" && sub === "export") {

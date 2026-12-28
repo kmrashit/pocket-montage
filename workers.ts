@@ -120,6 +120,7 @@ export async function generateRemoteImage(
   workerUrl: string,
   req: RemoteTxt2ImgRequest,
   timeoutMs = 15 * 60 * 1000,
+  signal?: AbortSignal,
 ): Promise<Uint8Array> {
   const baseUrl = normalizeWorkerUrl(workerUrl);
   const payload = {
@@ -133,11 +134,13 @@ export async function generateRemoteImage(
     sampler_name: mapSamplerName(req.samplerName),
     scheduler: req.scheduler ?? "lcm",
   };
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const combinedSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
   const res = await fetch(`${baseUrl}/sdapi/v1/txt2img`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(timeoutMs),
+    signal: combinedSignal,
   });
   if (!res.ok) {
     const body = await res.text().catch(() => "");
