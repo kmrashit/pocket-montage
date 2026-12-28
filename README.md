@@ -55,7 +55,7 @@ Story Idea ──► llama-cli (storyboard.json)
   - Fast **Merge Only** re-assembly after tweaking theme or audio
 - **Telegram Bot Integration:** Control renders from anywhere and automatically receive the finished **`.mp4` + thumbnail + `.srt` + description** bundle once complete (up to Telegram's 50 MB Bot API limit).
 - **Editable `prompts/` Directory:** All LLM, style, negative, camera-view, default scaffold, and auto-story seed prompts live in plain `.txt`/`.json` files under [`prompts/`](./prompts/) and reload fresh on every render — no server restart required.
-- **Multi-Voice TTS & Cast Consistency:** Original face-hidden animated animal cast (`back`, `top`, `side_hoodie`, `over_shoulder`, `scenic`) defined in [`characters/cast.json`](./characters/cast.json), paired with per-character Piper `.onnx` voices, speed (`lengthScale`), and pitch tuning.
+- **Dynamic Gemini Cast & 13 Voice Presets:** Per-story `cast.json` generated dynamically via `bun run gemini` ([`scripts/gemini_story.ts`](./scripts/gemini_story.ts)) with concrete SD-friendly appearances, framing, seeds, and Piper voice assignments (`lengthScale`, `rubberband` pitch shifting, and `normalizeTtsText()` pronunciation cleanup). [`characters/cast.json`](./characters/cast.json) starts empty (`{ "characters": {} }`) as an optional fallback.
 - **10 Built-In Themes & Audio Mastering:** `forest`, `peaceful`, `adventure`, `christmas`, `halloween`, `mystery`, `bedtime`, `motivation`, `epic`, and `newyear` — complete with FFmpeg `eq` color grading, `sidechaincompress` BGM ducking, per-scene SFX, and YouTube loudness normalization (`I=-16:TP=-1.5:LRA=11`).
 - **Low-Token Codegraph:** Pure-Bun AST/symbol indexer ([`scripts/codegraph.ts`](./scripts/codegraph.ts)) indexing files, symbols, API routes, and imports in ~40 ms.
 
@@ -115,6 +115,7 @@ bun run tg                                 # Start Telegram bot (long-polling)
 bun run tg:send stories/<slug>             # Manually send a story's output bundle to Telegram
 bun run check                              # Preflight: RAM, binaries, models, voices, themes
 bun run plan "your story idea here"        # Stage 1 only: generate storyboard.json via llama-cli
+bun run gemini --count 1 --scenes 20       # Generate story, dynamic cast & voices via Gemini
 bun run candidates 3                       # Optional: render 3 seeded PNG options per scene
 bun run render --project stories/<slug>    # Render or resume an isolated story
 bun run render --project stories/<slug> --merge-only   # Fast re-merge after theme/audio tweaks
@@ -137,7 +138,7 @@ pocket-montage/
 │   ├── bgm/                   # Theme music loops (gitignored media)
 │   └── sfx/                   # Per-scene sound effects (gitignored media)
 ├── characters/
-│   └── cast.json              # Recurring animal cast (visual locks, seeds, voices)
+│   └── cast.json              # Empty optional fallback (stories use dynamic per-story cast.json)
 ├── prompts/                   # All editable LLM & image prompts (hot-reloaded)
 │   ├── README.md
 │   ├── storyboard.txt
@@ -149,7 +150,8 @@ pocket-montage/
 │   └── stories/
 │       └── auto-seeds.json
 ├── scripts/
-│   └── codegraph.ts           # Zero-dependency pure-Bun symbol & import indexer
+│   ├── codegraph.ts           # Zero-dependency pure-Bun symbol & import indexer
+│   └── gemini_story.ts        # Dynamic Gemini story, cast & voice generator
 ├── ui/
 │   └── index.html             # Single-file dashboard UI
 ├── config.json                # Runtime paths, model tuning, voices, themes & video presets
@@ -169,7 +171,7 @@ All runtime tuning lives in [`config.json`](./config.json) (override path with `
 
 - **`llm`**: `LFM2.5-1.2B-Instruct-Q5_K_M.gguf` (`-lm mmap -fit off -c 2048 -t 4 -n 1024 -rea off -st`), grammar-constrained via [`storyboard.schema.json`](./storyboard.schema.json).
 - **`image`**: `DreamShaper8_LCM_q8_0.gguf` + `taesd.safetensors`, `lcm` sampler/scheduler, `4` steps, `cfgScale: 1.5`, **`threads: 2`**, **`cpuAffinity: "6,7"`** (supports optional `mmap: true`).
-- **`tts`**: Standalone Piper binary with 7 voice presets (`narrator`, `narrator_f`, `narrator_m`, `girl_1`, `girl_2`, `boy_1`, `boy_2`).
+- **`tts`**: Standalone Piper binary with 13 voice presets (`narrator`, `narrator_f`, `narrator_m`, `girl_1`, `girl_2`, `boy_1`, `boy_2`, `kid_tiny`, `boy_young`, `elder_m`, `elder_f`, `calm_f`, `cheerful_f`), `rubberband` pitch shifting, and `normalizeTtsText()` pronunciation cleanup.
 - **`video`**: `libx264 -preset veryfast -crf 23`, CFR output, `zoomPreScale: 1.25`, `loudnorm: true`, theme-driven `eq` color grading, optional caption burn-in & YouTube metadata generation.
 - **`runtime`**: `warnAvailRamMB: 2200`, optional `dropCaches: true` before Stage 3 image generation (also `--drop-caches`).
 

@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
 import { basename, join } from "path";
 import {
   buildStoryboardPrompt,
@@ -10,6 +10,7 @@ import {
   type CharacterGroup,
 } from "./prompts.ts";
 import { sendBundleToTelegram } from "./telegram.ts";
+import { generateRemoteImage, probeAllWorkers, type SdWorkerConfig } from "./workers.ts";
 
 type Motion = "zoom_in" | "zoom_out" | "pan_left" | "pan_right";
 const DEFAULT_CAST_PATH = "./characters/cast.json";
@@ -156,6 +157,8 @@ interface Config {
     mmap?: boolean;
     seedBase: number;
     candidates: number;
+    useLocalFallback?: boolean;
+    workers?: SdWorkerConfig[];
   };
   video: {
     defaultResolution?: string;
@@ -238,7 +241,11 @@ function loadCast(castPath: string | null): Record<string, CastMember> {
       return {};
     }
   };
-  return { ...readCastFile(DEFAULT_CAST_PATH), ...readCastFile(castPath) };
+  const storyCast = readCastFile(castPath);
+  // Prefer the story's own cast.json exclusively when populated so dynamic Gemini casts
+  // never collide with or inherit unrelated defaults from characters/cast.json.
+  if (Object.keys(storyCast).length > 0) return storyCast;
+  return readCastFile(DEFAULT_CAST_PATH);
 }
 
 function writeState(statePath: string | null, state: RenderState): void {
@@ -378,6 +385,56 @@ async function getMediaDurationSec(filePath: string): Promise<number | null> {
   return res.ok && Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
+async function getStreamDurationSec(filePath: string, stream: "v:0" | "a:0"): Promise<number | null> {
+  if (!hasBinary("ffprobe") || !existsSync(filePath)) return null;
+  const res = await runCmd([
+    "ffprobe",
+    "-v",
+    "error",
+    "-select_streams",
+    stream,
+    "-show_entries",
+    "stream=duration",
+    "-of",
+    "default=noprint_wrappers=1:nokey=1",
+    filePath,
+  ]);
+  const parsed = Number.parseFloat(res.stdout.trim());
+  if (res.ok && Number.isFinite(parsed) && parsed > 0) return parsed;
+  return stream === "v:0" ? getMediaDurationSec(filePath) : null;
+}
+
+/**
+ * Normalizes interjections and elongated spellings so Piper's espeak-ng phonemizer
+ * speaks them naturally instead of spelling letters (e.g. "hmmmm" -> "h m m m").
+ * Original narration text is preserved unchanged for .srt captions and metadata.
+ */
+function normalizeTtsText(raw: string): string {
+  return raw
+    .replace(/\bmm[- ]?h+m+\b/gi, "uh huh")
+    .replace(/\bh+m{3,}\b/gi, "hum")
+    .replace(/\bhh+m{2,}\b/gi, "hmm")
+    .replace(/\bm{2,}\b/gi, "hmm")
+    .replace(/\bsh{2,}\b/gi, "hush")
+    .replace(/\ba+w{2,}\b/gi, (m) => (m[0] === m[0]?.toUpperCase() ? "Aw" : "aw"))
+    .replace(/\bbr{2,}\b/gi, (m) => (m[0] === m[0]?.toUpperCase() ? "Burr" : "burr"))
+    .replace(/\bbz{2,}\b/gi, "buzz")
+    .replace(/\s*\bz{3,}\b/gi, "")
+    .replace(/\bya+y{2,}\b/gi, (m) => (m[0] === m[0]?.toUpperCase() ? "Yay" : "yay"))
+    .replace(/\bo+h{2,}\b/gi, (m) => (m[0] === m[0]?.toUpperCase() ? "Oh" : "oh"))
+    .replace(/\bwh+o+a{2,}\b/gi, (m) => (m[0] === m[0]?.toUpperCase() ? "Whoa" : "whoa"))
+    .replace(/\s*—\s*/g, ", ")
+    .replace(/([!?]){2,}/g, "$1")
+    .replace(/\s+([.,!?])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function buildExactAudioFilter(durationSec: number, sampleRate = 44100): string {
+  const exactSamples = Math.max(1, Math.round(durationSec * sampleRate));
+  return `aresample=${sampleRate},aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_len=${exactSamples},atrim=end_sample=${exactSamples},asetpts=PTS-STARTPTS`;
+}
+
 function resolveVoice(
   cfg: Config,
   speaker: string | undefined,
@@ -427,11 +484,24 @@ function buildImagePrompt(
 ): { prompt: string; negative: string; seedBase: number } {
   const imgPrompts = loadImagePrompts(cfg.image.stylePrefix ?? "", cfg.image.negativePrompt ?? "");
   const parts: string[] = [];
-  const artStyle = attributes?.art_style?.trim() || imgPrompts.stylePrefix;
+  const rawStyle = attributes?.art_style?.trim() || "";
+  const artStyle = rawStyle && /\b(2d|gouache|storybook illustration|children's book|watercolor)\b/i.test(rawStyle)
+    ? rawStyle
+    : imgPrompts.stylePrefix || rawStyle;
   if (artStyle) parts.push(artStyle);
 
   const negParts: string[] = [];
   if (imgPrompts.negativePrompt) negParts.push(imgPrompts.negativePrompt);
+
+  // Put the scene's literal visual_prompt right after artStyle so the tale's actual subject
+  // and action always get top priority inside SD 1.5's ~77-token CLIP window.
+  const sceneVisual = formatVisualPromptForSd(scene.visual_prompt);
+  if (sceneVisual) parts.push(sceneVisual);
+  const sceneLower = sceneVisual.toLowerCase();
+  const hasExplicitView =
+    /\b(from behind|back view|rear view|bird'?s?-?eye|top[- ]?down|overhead|side profile|side view|over[- ]?the[- ]?shoulder|over[- ]?shoulder)\b/i.test(
+      sceneVisual,
+    );
 
   let seedBase = cfg.image.seedBase + scene.id * 100;
   const charKeys = scene.characters ?? [];
@@ -440,7 +510,8 @@ function buildImagePrompt(
     const primary = members[0]!;
     const isMulti = members.length > 1;
     const isFaceHidden = primary.framing === "face_hidden" || (!primary.framing && primary.group === "animals");
-    if (!isMulti && isFaceHidden && scene.view !== "scenic") {
+
+    if (!isMulti && isFaceHidden && scene.view !== "scenic" && !hasExplicitView) {
       const cycle = imgPrompts.views.autoViewCycle;
       const viewKey: Exclude<CameraView, "scenic"> =
         scene.view && scene.view !== "scenic"
@@ -448,17 +519,30 @@ function buildImagePrompt(
           : cycle[(Math.max(1, scene.id) - 1) % cycle.length]!;
       parts.push(imgPrompts.views.views[viewKey]);
     }
+
+    const pushMissingLock = (lockRaw: string) => {
+      const lockChunks = lockRaw
+        .split(",")
+        .map((c) => c.trim())
+        .filter(Boolean);
+      for (const chunk of lockChunks) {
+        const words = chunk.toLowerCase().split(/\s+/).filter((w) => w.length > 2);
+        const alreadyCovered = words.length > 0 && words.every((w) => sceneLower.includes(w));
+        if (!alreadyCovered) parts.push(chunk);
+      }
+    };
+
     if (isMulti) {
-      // Multi-person/ensemble scene: include EVERY character's distinct appearance + outfit
       for (const m of members) {
-        if (m.visual_lock?.trim()) parts.push(m.visual_lock.trim());
+        if (m.visual_lock?.trim()) pushMissingLock(m.visual_lock.trim());
         if (m.negative_prompt) negParts.push(m.negative_prompt);
       }
-    } else if (isFaceHidden && scene.view !== "scenic" && attributes?.outfit?.trim()) {
-      parts.push(attributes.outfit.trim());
     } else if (primary.visual_lock?.trim() && !(isFaceHidden && scene.view === "scenic")) {
-      parts.push(primary.visual_lock.trim());
+      pushMissingLock(primary.visual_lock.trim());
+    } else if (isFaceHidden && scene.view !== "scenic" && attributes?.outfit?.trim()) {
+      pushMissingLock(attributes.outfit.trim());
     }
+
     if (!isMulti && primary.negative_prompt) negParts.push(primary.negative_prompt);
     if (!isMulti && isFaceHidden && scene.view !== "scenic" && imgPrompts.views.faceHiddenNegative) {
       negParts.push(imgPrompts.views.faceHiddenNegative);
@@ -466,14 +550,33 @@ function buildImagePrompt(
     if (typeof primary.seed_base === "number") seedBase = primary.seed_base + scene.id * 10;
   }
 
-  parts.push(formatVisualPromptForSd(scene.visual_prompt));
-  if (attributes?.palette?.trim()) parts.push(attributes.palette.replace(/_/g, " ").trim());
-  if (attributes?.setting?.trim() && (scene.view === "scenic" && members.length === 0)) {
-    parts.push(attributes.setting.replace(/_/g, " ").trim());
+  // Keep prompt safely inside SD 1.5 CLIP's ~77-token window without stripping repeated
+  // gender words ("girl"/"boy") across distinct characters in multi-person scenes.
+  const chunks = parts
+    .filter(Boolean)
+    .flatMap((p) => p.split(",").map((s) => s.trim()).filter(Boolean));
+  const kept: string[] = [];
+  const seenExact = new Set<string>();
+  let wordCount = 0;
+  const maxWords = 62;
+  for (const chunk of chunks) {
+    const key = chunk.toLowerCase();
+    if (chunk.includes(" ") && seenExact.has(key)) continue;
+    const wc = chunk.split(/\s+/).length;
+    if (kept.length >= 2 && wordCount + wc > maxWords) continue;
+    kept.push(chunk);
+    seenExact.add(key);
+    wordCount += wc;
+  }
+  if (attributes?.palette?.trim()) {
+    const pal = attributes.palette.replace(/_/g, " ").trim();
+    if (wordCount + pal.split(/\s+/).length <= maxWords + 6) {
+      kept.push(pal);
+    }
   }
 
   return {
-    prompt: parts.filter(Boolean).join(", "),
+    prompt: kept.join(", "),
     negative: Array.from(new Set(negParts.flatMap((n) => n.split(",").map((s) => s.trim()).filter(Boolean)))).join(", "),
     seedBase: scene.seed ?? seedBase,
   };
@@ -606,7 +709,7 @@ async function generateStoryboard(
 
   const resolution = opts?.resolution ?? cfg.video.defaultResolution ?? "1080x1920";
   const theme = opts?.theme ?? "forest";
-  const targetScenes = opts?.targetScenes ?? 6;
+  const targetScenes = opts?.targetScenes ?? 16;
   const cast = loadCast(paths.castPath);
   const selected = selectCastForStory(cast, storyPrompt, theme, { group: opts?.group });
   console.log(`[CAST] Selected group="${selected.group}" (${selected.members.map((c) => c.id).join(", ") || "none"})`);
@@ -796,7 +899,7 @@ async function main(): Promise<void> {
     const themeFlag = getFlagValue("--theme") ?? undefined;
     const groupFlag = getFlagValue("--group") ?? undefined;
     const scenesFlag = getFlagValue("--scenes");
-    const targetScenes = scenesFlag ? Math.max(2, Number.parseInt(scenesFlag, 10)) : undefined;
+    const targetScenes = scenesFlag ? Math.max(10, Number.parseInt(scenesFlag, 10)) : undefined;
 
     if (promptArg && !mergeOnly) {
       state.stage = "plan";
@@ -845,6 +948,7 @@ async function main(): Promise<void> {
     const candidateCount = candArg ? Math.max(1, Number.parseInt(candArg, 10)) : Math.max(1, cfg.image.candidates);
     const candidatesOnly = Bun.argv.includes("--candidates-only");
     const forceImages = Bun.argv.includes("--regen-images");
+    const rebuildClips = Bun.argv.includes("--rebuild-clips");
 
     const themeKey = (themeFlag ?? storyboard.theme)?.trim().toLowerCase();
     const theme = themeKey ? cfg.themes[themeKey] : undefined;
@@ -896,6 +1000,7 @@ async function main(): Promise<void> {
           writeState(paths.statePath, state);
           console.log(`\n[TTS] Synthesizing scene ${tag} (voice=${name}, scale=${voice.lengthScale}, pitch=${pitch})...`);
           const rawWav = Math.abs(pitch - 1.0) > 0.01 ? `${wavPath}.raw.wav` : wavPath;
+          const ttsText = normalizeTtsText(scene.narration);
           const tts = await runCmd(
             [
               cfg.bins.piper,
@@ -906,12 +1011,14 @@ async function main(): Promise<void> {
               "--output_file",
               rawWav,
             ],
-            scene.narration,
+            ttsText,
           );
           if (!tts.ok) throw new Error(`piper failed on scene ${tag}: ${tts.stderr}`);
           if (rawWav !== wavPath) {
-            const tempo = (1 / pitch).toFixed(4);
-            const pitchFilter = `asetrate=22050*${pitch.toFixed(3)},aresample=22050,atempo=${tempo},highpass=f=110`;
+            // Use rubberband for clean artifact-free pitch shifting; shift formants gently
+            // for raised cute kid voices and preserve formants when deepening elder voices.
+            const formant = pitch > 1.0 ? "shifted" : "preserved";
+            const pitchFilter = `rubberband=pitch=${pitch.toFixed(3)}:formant=${formant},highpass=f=90`;
             const pf = await runCmd(["ffmpeg", "-y", "-i", rawWav, "-af", pitchFilter, wavPath]);
             try { await Bun.file(rawWav).delete(); } catch {}
             if (!pf.ok) throw new Error(`ffmpeg pitch shift failed on scene ${tag}: ${pf.stderr}`);
@@ -927,34 +1034,28 @@ async function main(): Promise<void> {
         }
       }
 
-      // Stage 3: Keyframes (sd-cli) for ALL scenes together (no interleaving with Piper/FFmpeg)
-      if (existsSync(cfg.bins.sd) && existsSync(cfg.image.model)) {
-        const needsAnyImage = storyboard.scenes.some((s) => {
-          const t = padId(s.id);
-          if (candidateCount > 1 || candidatesOnly) {
-            for (let c = 1; c <= candidateCount; c++) {
-              if (!existsSync(join(paths.candidatesDir, `scene_${t}_c${c}.png`)) || forceImages) return true;
-            }
-            return false;
-          }
-          return !existsSync(join(paths.scenesDir, `scene_${t}.png`)) || forceImages;
-        });
+      // Stage 3: Keyframes — auto-offload to online remote SD workers (parallel per host), fallback to local sd-cli
+      const configuredWorkers = (cfg.image.workers ?? []).filter((w) => w.enabled && w.url?.trim());
+      const useLocalFallback = cfg.image.useLocalFallback !== false;
+      const canRunLocalSd = existsSync(cfg.bins.sd) && existsSync(cfg.image.model);
 
-        if (needsAnyImage && (cfg.runtime.dropCaches || Bun.argv.includes("--drop-caches"))) {
-          tryDropCaches();
+      if (configuredWorkers.length > 0 || canRunLocalSd) {
+        interface ImgJob {
+          scene: Scene;
+          tag: string;
+          candIdx: number | null;
+          outPath: string;
+          prompt: string;
+          negative: string;
+          seed: number;
+          imgW: number;
+          imgH: number;
         }
 
-        const totalImgJobs = Math.max(1, totalScenes * (candidateCount > 1 || candidatesOnly ? candidateCount : 1));
+        const isCandMode = candidateCount > 1 || candidatesOnly;
+        const totalImgJobs = Math.max(1, totalScenes * (isCandMode ? candidateCount : 1));
+        const pendingJobs: ImgJob[] = [];
         let doneImgJobs = 0;
-        let sessionImgDone = 0;
-        let sessionImgSec = 0;
-        const EST_SEC_PER_IMG = 425;
-        const setImgEta = () => {
-          const remImgs = Math.max(0, totalImgJobs - doneImgJobs);
-          const avg = sessionImgDone > 0 ? sessionImgSec / sessionImgDone : EST_SEC_PER_IMG;
-          state.etaSec = Math.round(remImgs * avg + (candidatesOnly ? 0 : totalScenes * 6 + 15));
-          updateElapsed();
-        };
 
         for (let idx = 0; idx < totalScenes; idx++) {
           const scene = storyboard.scenes[idx]!;
@@ -963,44 +1064,180 @@ async function main(): Promise<void> {
           const { prompt: styledPrompt, negative, seedBase } = buildImagePrompt(cfg, scene, cast, storyboard.attributes);
           const { width: imgW, height: imgH } = resolveSceneImageSize(cfg, storyboard.resolution, scene.motion);
 
-          state.currentScene = scene.id;
-
-          if (candidateCount > 1 || candidatesOnly) {
+          if (isCandMode) {
             for (let c = 1; c <= candidateCount; c++) {
               const candPath = join(paths.candidatesDir, `scene_${tag}_c${c}.png`);
               if (!existsSync(candPath) || forceImages) {
-                if (isPauseRequested(paths.pausePath)) {
-                  pauseAndExit(
-                    paths,
-                    state,
-                    `Paused before scene ${tag} candidate ${c}/${candidateCount}. Click Continue to resume.`,
-                  );
-                  return;
-                }
-                state.stage = "img";
-                state.progressPct = 10 + Math.round((doneImgJobs / totalImgJobs) * 65);
-                setImgEta();
-                state.message = `Rendering scene ${tag} candidate ${c}/${candidateCount} (${imgW}x${imgH})...`;
-                writeState(paths.statePath, state);
-                console.log(`\n[IMG] Rendering scene ${tag} candidate ${c}/${candidateCount} (${imgW}x${imgH}, ${scene.motion}, seed=${seedBase + c - 1})...`);
-                const imgT0 = Date.now();
-                await generateSceneImage(cfg, styledPrompt, negative, seedBase + c - 1, imgW, imgH, candPath);
-                sessionImgSec += (Date.now() - imgT0) / 1000;
-                sessionImgDone++;
-                doneImgJobs++;
-                setImgEta();
-                if (isPauseRequested(paths.pausePath)) {
-                  pauseAndExit(
-                    paths,
-                    state,
-                    `Paused after scene ${tag} candidate ${c}/${candidateCount}. Click Continue to resume.`,
-                  );
-                  return;
-                }
+                pendingJobs.push({ scene, tag, candIdx: c, outPath: candPath, prompt: styledPrompt, negative, seed: seedBase + c - 1, imgW, imgH });
               } else {
                 doneImgJobs++;
               }
             }
+          } else if (!existsSync(imgPath) || forceImages) {
+            pendingJobs.push({ scene, tag, candIdx: null, outPath: imgPath, prompt: styledPrompt, negative, seed: seedBase, imgW, imgH });
+          } else {
+            doneImgJobs++;
+          }
+        }
+
+        if (pendingJobs.length > 0) {
+          let onlineWorkers: SdWorkerConfig[] = [];
+          if (configuredWorkers.length > 0) {
+            console.log(`\n[WORKERS] Probing ${configuredWorkers.length} remote SD worker(s)...`);
+            const statuses = await probeAllWorkers(configuredWorkers, 2500);
+            for (const st of statuses) {
+              if (st.online) {
+                console.log(`[WORKERS] ONLINE  ${st.name} (${st.url}) — model=${st.model ?? "unknown"} (${st.latencyMs}ms)`);
+                onlineWorkers.push({ id: st.id, name: st.name, url: st.url, enabled: true });
+              } else {
+                console.log(`[WORKERS] OFFLINE ${st.name} (${st.url}) — ${st.error ?? "unreachable"}`);
+              }
+            }
+          }
+
+          let sessionImgDone = 0;
+          let sessionImgSec = 0;
+          const EST_SEC_PER_IMG = onlineWorkers.length > 0 ? 45 : 425;
+          const setImgEta = (parallelism = 1) => {
+            const remImgs = Math.max(0, totalImgJobs - doneImgJobs);
+            const avg = sessionImgDone > 0 ? sessionImgSec / sessionImgDone : EST_SEC_PER_IMG;
+            state.etaSec = Math.round((remImgs * avg) / Math.max(1, parallelism) + (candidatesOnly ? 0 : totalScenes * 6 + 15));
+            updateElapsed();
+          };
+
+          const remoteFailedQueue: ImgJob[] = [];
+          let pausedDuringRemote = false;
+
+          if (onlineWorkers.length > 0) {
+            const queue = [...pendingJobs];
+            const deadWorkers = new Set<string>();
+            const activeNames = new Map<string, string>();
+            const updateRemoteState = (lastTag: string, lastWorker: string) => {
+              state.stage = "img";
+              state.progressPct = 10 + Math.round((doneImgJobs / totalImgJobs) * 65);
+              const alive = Math.max(1, onlineWorkers.length - deadWorkers.size);
+              setImgEta(alive);
+              const busy = Array.from(activeNames.values()).join(" · ");
+              state.message = busy
+                ? `Offloading (${doneImgJobs}/${totalImgJobs}) — ${busy}`
+                : `Offloaded scene ${lastTag} to ${lastWorker} (${doneImgJobs}/${totalImgJobs})`;
+              writeState(paths.statePath, state);
+            };
+
+            const runWorkerLoop = async (worker: SdWorkerConfig) => {
+              while (queue.length > 0) {
+                if (isPauseRequested(paths.pausePath)) {
+                  pausedDuringRemote = true;
+                  return;
+                }
+                const job = queue.shift()!;
+                const label = job.candIdx ? `scene ${job.tag} c${job.candIdx}` : `scene ${job.tag}`;
+                activeNames.set(worker.id, `${worker.name}: ${label}`);
+                state.currentScene = job.scene.id;
+                updateRemoteState(job.tag, worker.name);
+                console.log(`\n[REMOTE] ${worker.name} (${worker.url}) -> ${label} (${job.imgW}x${job.imgH}, seed=${job.seed})...`);
+                const t0 = Date.now();
+                try {
+                  const png = await generateRemoteImage(worker.url, {
+                    prompt: job.prompt,
+                    negativePrompt: job.negative,
+                    width: job.imgW,
+                    height: job.imgH,
+                    steps: cfg.image.steps,
+                    cfgScale: cfg.image.cfgScale,
+                    seed: job.seed,
+                    samplerName: cfg.image.samplingMethod,
+                    scheduler: cfg.image.scheduler,
+                  });
+                  writeFileSync(job.outPath, png);
+                  const sec = (Date.now() - t0) / 1000;
+                  sessionImgSec += sec;
+                  sessionImgDone++;
+                  doneImgJobs++;
+                  console.log(`[REMOTE] ${worker.name} finished ${label} in ${sec.toFixed(1)}s (${Math.round(png.byteLength / 1024)} KB)`);
+                  activeNames.delete(worker.id);
+                  updateRemoteState(job.tag, worker.name);
+                } catch (err) {
+                  activeNames.delete(worker.id);
+                  console.warn(`[REMOTE] ${worker.name} failed on ${label}: ${err instanceof Error ? err.message : String(err)}`);
+                  deadWorkers.add(worker.id);
+                  const aliveOthers = onlineWorkers.some((w) => !deadWorkers.has(w.id));
+                  if (aliveOthers) {
+                    queue.unshift(job);
+                  } else {
+                    remoteFailedQueue.push(job, ...queue.splice(0));
+                  }
+                  return;
+                }
+              }
+            };
+
+            await Promise.all(onlineWorkers.map((w) => runWorkerLoop(w)));
+            if (pausedDuringRemote) {
+              pauseAndExit(
+                paths,
+                state,
+                `Paused during remote image offload (${doneImgJobs}/${totalImgJobs} images ready). Click Continue to resume.`,
+              );
+              return;
+            }
+          }
+
+          const localJobs = onlineWorkers.length > 0 ? remoteFailedQueue : pendingJobs;
+          if (localJobs.length > 0) {
+            if (!useLocalFallback || !canRunLocalSd) {
+              throw new Error(
+                `No online remote SD worker available for ${localJobs.length} remaining image(s) (useLocalFallback=${useLocalFallback}, localSdReady=${canRunLocalSd}).`,
+              );
+            }
+            if (onlineWorkers.length > 0) {
+              console.log(`\n[IMG] Falling back to local sd-cli for ${localJobs.length} remaining image(s)...`);
+            }
+            if (cfg.runtime.dropCaches || Bun.argv.includes("--drop-caches")) {
+              tryDropCaches();
+            }
+            for (const job of localJobs) {
+              if (isPauseRequested(paths.pausePath)) {
+                pauseAndExit(
+                  paths,
+                  state,
+                  `Paused before scene ${job.tag} image (${doneImgJobs}/${totalImgJobs} images ready). Click Continue to resume.`,
+                );
+                return;
+              }
+              state.currentScene = job.scene.id;
+              state.stage = "img";
+              state.progressPct = 10 + Math.round((doneImgJobs / totalImgJobs) * 65);
+              setImgEta(1);
+              const label = job.candIdx ? `scene ${job.tag} candidate ${job.candIdx}/${candidateCount}` : `keyframe for scene ${job.tag}`;
+              state.message = `Rendering ${label} (${job.imgW}x${job.imgH})...`;
+              writeState(paths.statePath, state);
+              console.log(`\n[IMG] Rendering ${label} (${job.imgW}x${job.imgH}, ${job.scene.motion}, seed=${job.seed})...`);
+              const imgT0 = Date.now();
+              await generateSceneImage(cfg, job.prompt, job.negative, job.seed, job.imgW, job.imgH, job.outPath);
+              sessionImgSec += (Date.now() - imgT0) / 1000;
+              sessionImgDone++;
+              doneImgJobs++;
+              setImgEta(1);
+              if (isPauseRequested(paths.pausePath)) {
+                state.completedScenes.push(job.scene.id);
+                state.progressPct = 10 + Math.round((doneImgJobs / totalImgJobs) * 65);
+                pauseAndExit(
+                  paths,
+                  state,
+                  `Paused after scene ${job.tag} image (${doneImgJobs}/${totalImgJobs} images ready). Click Continue to resume.`,
+                );
+                return;
+              }
+            }
+          }
+        }
+
+        // Copy picked candidates (if in candidate mode)
+        if (isCandMode) {
+          for (const scene of storyboard.scenes) {
+            const tag = padId(scene.id);
+            const imgPath = join(paths.scenesDir, `scene_${tag}.png`);
             if (scene.candidate) {
               const chosen = join(paths.candidatesDir, `scene_${tag}_c${scene.candidate}.png`);
               if (existsSync(chosen)) {
@@ -1015,42 +1252,11 @@ async function main(): Promise<void> {
             }
             if (candidatesOnly) {
               state.completedScenes.push(scene.id);
-              state.progressPct = Math.round(((idx + 1) / totalScenes) * 100);
-              writeState(paths.statePath, state);
             }
-          } else if (!existsSync(imgPath) || forceImages) {
-            if (isPauseRequested(paths.pausePath)) {
-              pauseAndExit(
-                paths,
-                state,
-                `Paused before scene ${tag} image (${idx}/${totalScenes} images ready). Click Continue to resume.`,
-              );
-              return;
-            }
-            state.stage = "img";
-            state.progressPct = 10 + Math.round((doneImgJobs / totalImgJobs) * 65);
-            setImgEta();
-            state.message = `Rendering keyframe for scene ${tag} (${idx + 1}/${totalScenes}, ${imgW}x${imgH})...`;
+          }
+          if (candidatesOnly) {
+            state.progressPct = 100;
             writeState(paths.statePath, state);
-            console.log(`\n[IMG] Rendering scene ${tag} (${imgW}x${imgH}, ${scene.motion}, seed=${seedBase})...`);
-            const imgT0 = Date.now();
-            await generateSceneImage(cfg, styledPrompt, negative, seedBase, imgW, imgH, imgPath);
-            sessionImgSec += (Date.now() - imgT0) / 1000;
-            sessionImgDone++;
-            doneImgJobs++;
-            setImgEta();
-            if (isPauseRequested(paths.pausePath)) {
-              state.completedScenes.push(scene.id);
-              state.progressPct = 10 + Math.round((doneImgJobs / totalImgJobs) * 65);
-              pauseAndExit(
-                paths,
-                state,
-                `Paused after scene ${tag} image (${idx + 1}/${totalScenes} images ready). Click Continue to resume.`,
-              );
-              return;
-            }
-          } else {
-            doneImgJobs++;
           }
         }
       }
@@ -1087,7 +1293,7 @@ async function main(): Promise<void> {
 
       if (mergeOnly) {
         if (existsSync(clipPath)) {
-          const clipDur = (await getMediaDurationSec(clipPath)) ?? scene.duration_sec;
+          const clipDur = (await getStreamDurationSec(clipPath, "v:0")) ?? (await getMediaDurationSec(clipPath)) ?? scene.duration_sec;
           clipPaths.push(clipPath);
           chapters.push({ time: formatChapterTime(cursorSec), label: `Scene ${scene.id}` });
           srtEntries.push(`${srtEntries.length + 1}\n${formatSrtTime(cursorSec)} --> ${formatSrtTime(cursorSec + clipDur)}\n${scene.narration}\n`);
@@ -1103,18 +1309,39 @@ async function main(): Promise<void> {
       }
 
       const narrationDur = await getMediaDurationSec(wavPath);
-      const duration = narrationDur
-        ? Math.max(scene.duration_sec, narrationDur + cfg.video.narrationPadSec)
+      const rawDuration = narrationDur
+        ? narrationDur + cfg.video.narrationPadSec
         : scene.duration_sec;
+      const frames = Math.max(1, Math.ceil(rawDuration * storyboard.fps));
+      const duration = frames / storyboard.fps;
+      const durStr = duration.toFixed(6);
 
-      const isClipFresh =
+      let isClipFresh =
         existsSync(clipPath) &&
         !forceImages &&
+        !rebuildClips &&
         statSync(clipPath).mtimeMs >= statSync(imgPath).mtimeMs &&
         (!existsSync(wavPath) || statSync(clipPath).mtimeMs >= statSync(wavPath).mtimeMs);
 
+      let cachedVidDur: number | null = null;
       if (isClipFresh) {
-        const cachedDur = (await getMediaDurationSec(clipPath)) ?? duration;
+        cachedVidDur = await getStreamDurationSec(clipPath, "v:0");
+        const cachedAudDur = await getStreamDurationSec(clipPath, "a:0");
+        if (
+          cachedVidDur === null ||
+          cachedAudDur === null ||
+          Math.abs(cachedVidDur - duration) > 0.1 ||
+          Math.abs(cachedAudDur - cachedVidDur) > 0.08
+        ) {
+          console.log(
+            `[VFX] Rebuilding clip ${tag} (timing mismatch: expected=${duration.toFixed(2)}s, v=${cachedVidDur?.toFixed(2) ?? "?"}s, a=${cachedAudDur?.toFixed(2) ?? "?"}s)`,
+          );
+          isClipFresh = false;
+        }
+      }
+
+      if (isClipFresh) {
+        const cachedDur = cachedVidDur ?? duration;
         clipPaths.push(clipPath);
         chapters.push({ time: formatChapterTime(cursorSec), label: `Scene ${scene.id}` });
         srtEntries.push(`${srtEntries.length + 1}\n${formatSrtTime(cursorSec)} --> ${formatSrtTime(cursorSec + cachedDur)}\n${scene.narration}\n`);
@@ -1125,7 +1352,6 @@ async function main(): Promise<void> {
         continue;
       }
 
-      const frames = Math.max(1, Math.round(duration * storyboard.fps));
       const vf = buildVideoFilter(
         scene.motion,
         width,
@@ -1144,7 +1370,7 @@ async function main(): Promise<void> {
       state.progressPct = 75 + Math.round((idx / totalScenes) * 17);
       state.message = `Encoding clip ${tag} (${idx + 1}/${totalScenes}, ${duration.toFixed(1)}s, ${scene.motion})...`;
       writeState(paths.statePath, state);
-      console.log(`\n[VFX] Building clip ${tag} (${duration.toFixed(2)}s, ${scene.motion}, sat=${saturation})...`);
+      console.log(`\n[VFX] Building clip ${tag} (${duration.toFixed(2)}s, ${frames}f, ${scene.motion}, sat=${saturation})...`);
 
       const ffmpegArgs = ["-y", "-loop", "1", "-i", imgPath];
       const hasWav = existsSync(wavPath);
@@ -1159,12 +1385,13 @@ async function main(): Promise<void> {
       }
 
       const sfxVol = (cfg.video.sfxVolume ?? 0.55).toFixed(2);
-      const padExpr = `apad=pad_dur=${cfg.video.narrationPadSec.toFixed(3)}`;
+      const exactSamples = Math.max(1, Math.round(duration * 44100));
+      const padExpr = buildExactAudioFilter(duration, 44100);
 
       if (sfxPath) {
         ffmpegArgs.push(
           "-filter_complex",
-          `[1:a]${padExpr}[vox];[2:a]volume=${sfxVol}[sfx];[vox][sfx]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]`,
+          `[1:a]${padExpr}[vox];[2:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${sfxVol}[sfx];[vox][sfx]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,atrim=end_sample=${exactSamples},asetpts=PTS-STARTPTS[aout]`,
           "-map",
           "0:v",
           "-map",
@@ -1177,8 +1404,10 @@ async function main(): Promise<void> {
       ffmpegArgs.push(
         "-vf",
         vf,
+        "-frames:v",
+        String(frames),
         "-t",
-        duration.toFixed(3),
+        durStr,
         "-r",
         String(storyboard.fps),
         "-fps_mode",
@@ -1203,7 +1432,7 @@ async function main(): Promise<void> {
       const ff = await runCmd(["ffmpeg", ...ffmpegArgs]);
       if (!ff.ok) throw new Error(`ffmpeg failed on scene ${tag}: ${ff.stderr}`);
       clipPaths.push(clipPath);
-      const actualDur = (await getMediaDurationSec(clipPath)) ?? duration;
+      const actualDur = (await getStreamDurationSec(clipPath, "v:0")) ?? duration;
       chapters.push({ time: formatChapterTime(cursorSec), label: `Scene ${scene.id}` });
       srtEntries.push(`${srtEntries.length + 1}\n${formatSrtTime(cursorSec)} --> ${formatSrtTime(cursorSec + actualDur)}\n${scene.narration}\n`);
       cursorSec += actualDur;
@@ -1256,13 +1485,66 @@ async function main(): Promise<void> {
       "0",
       "-i",
       listPath,
-      "-c",
+      "-c:v",
       "copy",
+      "-an",
       rawConcatPath,
     ]);
     if (!concatRes.ok) throw new Error(`ffmpeg concat failed: ${concatRes.stderr}`);
 
-    const totalDur = (await getMediaDurationSec(rawConcatPath)) ?? 0;
+    // Build a sample-exact continuous PCM audio track locked to each clip's video duration
+    // (avoids AAC priming drift and stretched packet durations from concat -c copy).
+    const joinedPcmPath = join(paths.scenesDir, "audio_joined.pcm");
+    const tmpClipPcm = join(paths.scenesDir, "audio_clip.tmp.pcm");
+    rmSync(joinedPcmPath, { force: true });
+    let joinedDur = 0;
+    for (const cp of clipPaths) {
+      const clipVidDur = (await getStreamDurationSec(cp, "v:0")) ?? (await getMediaDurationSec(cp)) ?? 0;
+      if (clipVidDur <= 0) continue;
+      const hasAud = (await getStreamDurationSec(cp, "a:0")) !== null;
+      const audFilter = buildExactAudioFilter(clipVidDur, 44100);
+      const extractArgs = hasAud
+        ? [
+            "ffmpeg",
+            "-y",
+            "-i",
+            cp,
+            "-vn",
+            "-af",
+            audFilter,
+            "-f",
+            "s16le",
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+            tmpClipPcm,
+          ]
+        : [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=channel_layout=stereo:sample_rate=44100",
+            "-af",
+            audFilter,
+            "-f",
+            "s16le",
+            "-ar",
+            "44100",
+            "-ac",
+            "2",
+            tmpClipPcm,
+          ];
+      const ex = await runCmd(extractArgs);
+      if (!ex.ok) throw new Error(`ffmpeg audio extract failed on ${basename(cp)}: ${ex.stderr}`);
+      appendFileSync(joinedPcmPath, readFileSync(tmpClipPcm));
+      joinedDur += clipVidDur;
+    }
+    rmSync(tmpClipPcm, { force: true });
+
+    const totalDur = (await getStreamDurationSec(rawConcatPath, "v:0")) ?? (joinedDur > 0 ? joinedDur : cursorSec);
     const finalName = `${slugify(storyboard.title)}.mp4`;
     const finalPath = join(paths.outDir, finalName);
     const hasBgm = Boolean(bgmPath && existsSync(bgmPath));
@@ -1287,12 +1569,20 @@ async function main(): Promise<void> {
           "-y",
           "-i",
           rawConcatPath,
+          "-f",
+          "s16le",
+          "-ar",
+          "44100",
+          "-ac",
+          "2",
+          "-i",
+          joinedPcmPath,
           "-stream_loop",
           "-1",
           "-i",
           bgmPath!,
           "-filter_complex",
-          `[0:a]asplit=2[sc][vox];[1:a]atrim=0:${totalDur.toFixed(3)},asetpts=PTS-STARTPTS,volume=${bgmVolume}${fadeChain}[bgm];[bgm][sc]sidechaincompress=threshold=0.05:ratio=4:attack=40:release=380[ducked];[vox][ducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0${normChain}[aout]`,
+          `[1:a]asplit=2[sc][vox];[2:a]atrim=0:${totalDur.toFixed(6)},asetpts=PTS-STARTPTS,volume=${bgmVolume}${fadeChain}[bgm];[bgm][sc]sidechaincompress=threshold=0.05:ratio=4:attack=40:release=380[ducked];[vox][ducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0${normChain}[aout]`,
           "-map",
           "0:v",
           "-map",
@@ -1305,28 +1595,42 @@ async function main(): Promise<void> {
           "44100",
           "-ac",
           "2",
+          "-movflags",
+          "+faststart",
           finalPath,
         ]
-      : cfg.video.loudnorm
-        ? [
-            "-y",
-            "-i",
-            rawConcatPath,
-            "-af",
-            "loudnorm=I=-16:TP=-1.5:LRA=11",
-            "-c:v",
-            "copy",
-            "-c:a",
-            "aac",
-            "-ar",
-            "44100",
-            "-ac",
-            "2",
-            finalPath,
-          ]
-        : ["-y", "-i", rawConcatPath, "-c", "copy", finalPath];
+      : [
+          "-y",
+          "-i",
+          rawConcatPath,
+          "-f",
+          "s16le",
+          "-ar",
+          "44100",
+          "-ac",
+          "2",
+          "-i",
+          joinedPcmPath,
+          ...(cfg.video.loudnorm ? ["-af", "loudnorm=I=-16:TP=-1.5:LRA=11"] : []),
+          "-map",
+          "0:v",
+          "-map",
+          "1:a",
+          "-c:v",
+          "copy",
+          "-c:a",
+          "aac",
+          "-ar",
+          "44100",
+          "-ac",
+          "2",
+          "-movflags",
+          "+faststart",
+          finalPath,
+        ];
 
     const mux = await runCmd(["ffmpeg", ...muxArgs]);
+    rmSync(joinedPcmPath, { force: true });
     if (!mux.ok) throw new Error(`ffmpeg mux failed: ${mux.stderr}`);
 
     // Write captions.srt, thumb.jpg, and metadata.json for YouTube upload

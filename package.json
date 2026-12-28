@@ -9,6 +9,7 @@
     "tg:send": "bun run telegram.ts --send",
     "check": "bun run render.ts --check",
     "plan": "bun run render.ts --plan-only --prompt",
+    "gemini": "bun run scripts/gemini_story.ts",
     "candidates": "bun run render.ts --candidates-only --candidates",
     "render": "bun run render.ts",
     "export": "bun run export.ts",

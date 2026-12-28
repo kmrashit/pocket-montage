@@ -182,6 +182,7 @@
       </div>
       <div class="row">
         <span class="badge idle" id="connBadge"><i class="dot" id="connDot"></i><span id="connText">Connecting</span></span>
+        <button class="btn btn-sm" id="btnWorkers" title="Manage remote SD worker laptops"><i class="dot" id="workersDot" style="display:inline-block;vertical-align:middle;margin-right:4px"></i><span id="workersBtnText">Workers</span></button>
         <button class="btn btn-sm" id="btnThemeToggle" title="Toggle day / night mode">☀ Day</button>
         <button class="btn btn-sm" id="btnRefresh">Refresh</button>
         <button class="btn btn-sm" id="btnNew">+ New Story</button>
@@ -295,10 +296,10 @@
       <div class="field" style="margin-bottom:9px">
         <label>Target Length (Shorts must be &lt; 3 min)</label>
         <select name="scenes">
-          <option value="6" selected>Mini Short (~45s · 6 scenes)</option>
-          <option value="10">Short (~1m 20s · 10 scenes)</option>
-          <option value="14">Short (~2 min · 14 scenes)</option>
-          <option value="18">Long Short (~2m 45s · 18 scenes)</option>
+          <option value="15">Interactive Short (~1m 50s · 15 scenes)</option>
+          <option value="18" selected>Interactive Short (~2m 15s · 18 scenes)</option>
+          <option value="22">Full Interactive (~2m 40s · 22 scenes)</option>
+          <option value="25">Long Interactive (~2m 55s · 25 scenes)</option>
         </select>
       </div>
       <div class="field" style="margin-bottom:9px">
@@ -359,10 +360,10 @@
       <div class="field" style="margin-bottom:9px">
         <label>Target Length (Shorts must be &lt; 3 min)</label>
         <select name="scenes">
-          <option value="6" selected>Mini Short (~45s · 6 scenes)</option>
-          <option value="10">Short (~1m 20s · 10 scenes)</option>
-          <option value="14">Short (~2 min · 14 scenes)</option>
-          <option value="18">Long Short (~2m 45s · 18 scenes)</option>
+          <option value="15">Interactive Short (~1m 50s · 15 scenes)</option>
+          <option value="18" selected>Interactive Short (~2m 15s · 18 scenes)</option>
+          <option value="22">Full Interactive (~2m 40s · 22 scenes)</option>
+          <option value="25">Long Interactive (~2m 55s · 25 scenes)</option>
         </select>
       </div>
       <div class="field" style="margin-bottom:6px">
@@ -388,6 +389,31 @@
     </div>
     <img id="imgModalImg" src="" alt="preview" />
     <div class="muted" id="imgModalDesc" style="font-size:12px;margin-top:8px"></div>
+  </dialog>
+
+  <dialog id="workersModal" style="max-width:640px;width:92vw">
+    <div class="row" style="justify-content:space-between;margin-bottom:8px">
+      <h3 style="margin:0;font-size:15px">Remote SD Workers</h3>
+      <div class="row">
+        <button class="btn btn-sm" type="button" id="btnProbeWorkers">Check All Hosts</button>
+        <button class="btn btn-sm" type="button" id="btnCloseWorkers">Close</button>
+      </div>
+    </div>
+    <div class="muted" style="font-size:12px;margin-bottom:12px">Add office/home laptops running <code>sd-server</code> (A1111 API, e.g. <code>192.168.5.101:8368</code>). Online hosts share image generation in parallel automatically.</div>
+    <div id="workersList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px"></div>
+    <div class="card" style="padding:10px;margin-bottom:12px">
+      <div class="muted" style="font-size:11px;margin-bottom:6px;text-transform:uppercase;letter-spacing:.05em">Add Worker Laptop</div>
+      <div class="row">
+        <input class="input" id="newWorkerName" placeholder="Name (e.g. Office Laptop)" style="flex:1" />
+        <input class="input mono" id="newWorkerUrl" placeholder="192.168.5.101:8368" style="flex:1.2" />
+        <button class="btn btn-sm" type="button" id="btnAddWorker">+ Add</button>
+      </div>
+    </div>
+    <label class="chk" style="margin-bottom:12px"><input type="checkbox" id="chkLocalFallback" checked /> Fallback to this phone (local <code>sd-cli</code>) if no laptop is online</label>
+    <div class="row" style="justify-content:space-between">
+      <span class="muted mono" id="workersSummary" style="font-size:11px">—</span>
+      <button class="btn btn-primary btn-sm" type="button" id="btnSaveWorkers">Save Workers</button>
+    </div>
     <div class="row" style="justify-content:space-between;margin-top:10px">
       <a class="btn btn-sm" id="imgModalDownload" href="#" download>Download PNG</a>
       <div class="row" id="imgModalActions"></div>
@@ -1275,7 +1301,191 @@ $("newForm").addEventListener("submit", async (e) => {
   toast(`Created ${data.slug}`);
 });
 
+let workersDraft = [];
+let workersStatuses = new Map();
+let workersLocalFallback = true;
+
+function escWorker(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function updateWorkersBadge() {
+  const enabled = workersDraft.filter((w) => w.enabled);
+  const online = enabled.filter((w) => workersStatuses.get(w.url)?.online).length;
+  const dot = $("workersDot");
+  const txt = $("workersBtnText");
+  if (!dot || !txt) return;
+  if (enabled.length === 0) {
+    dot.style.background = "var(--muted-fg)";
+    txt.textContent = "Workers";
+  } else if (online > 0) {
+    dot.style.background = "#22c55e";
+    txt.textContent = `Workers (${online}/${enabled.length})`;
+  } else {
+    dot.style.background = "#ef4444";
+    txt.textContent = `Workers (0/${enabled.length})`;
+  }
+}
+
+function renderWorkersModal() {
+  const list = $("workersList");
+  if (!list) return;
+  $("chkLocalFallback").checked = workersLocalFallback;
+  if (workersDraft.length === 0) {
+    list.innerHTML = `<div class="muted" style="font-size:12px;padding:10px;border:1px dashed var(--border);border-radius:8px;text-align:center">No remote workers configured yet — using this phone only.</div>`;
+  } else {
+    list.innerHTML = workersDraft.map((w, i) => {
+      const st = workersStatuses.get(w.url);
+      const isOnline = Boolean(st?.online);
+      const statusHtml = st
+        ? (isOnline
+            ? `<span style="color:#22c55e;font-size:11px" class="mono">● online · ${escWorker(st.model || "ready")} · ${st.latencyMs ?? 0}ms</span>`
+            : `<span style="color:#ef4444;font-size:11px" class="mono">● offline${st.error ? " · " + escWorker(String(st.error).slice(0, 32)) : ""}</span>`)
+        : `<span class="muted mono" style="font-size:11px">○ unchecked</span>`;
+      return `
+        <div class="card" style="padding:10px;display:flex;flex-direction:column;gap:6px">
+          <div class="row" style="gap:8px">
+            <input type="checkbox" data-wi="${i}" data-wk="enabled" ${w.enabled ? "checked" : ""} title="Enable/disable worker" />
+            <input class="input" data-wi="${i}" data-wk="name" value="${escWorker(w.name)}" placeholder="Name" style="flex:1;padding:5px 8px;font-size:12px" />
+            <input class="input mono" data-wi="${i}" data-wk="url" value="${escWorker(w.url)}" placeholder="http://192.168.5.101:8368" style="flex:1.4;padding:5px 8px;font-size:12px" />
+            <button class="btn btn-sm" type="button" data-wdel="${i}" title="Remove worker">✕</button>
+          </div>
+          <div class="row" style="justify-content:space-between">
+            ${statusHtml}
+            <button class="btn btn-sm" type="button" data-wprobe="${i}" style="font-size:11px;padding:2px 8px">Test</button>
+          </div>
+        </div>`;
+    }).join("");
+
+    list.querySelectorAll("input[data-wi]").forEach((el) => {
+      el.addEventListener("change", () => {
+        const i = Number(el.dataset.wi);
+        const k = el.dataset.wk;
+        if (!workersDraft[i]) return;
+        workersDraft[i][k] = k === "enabled" ? el.checked : el.value.trim();
+        if (k === "url") workersDraft[i].url = el.value.trim();
+        updateWorkersBadge();
+      });
+    });
+    list.querySelectorAll("button[data-wdel]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        workersDraft.splice(Number(btn.dataset.wdel), 1);
+        renderWorkersModal();
+        updateWorkersBadge();
+      });
+    });
+    list.querySelectorAll("button[data-wprobe]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const w = workersDraft[Number(btn.dataset.wprobe)];
+        if (!w) return;
+        btn.textContent = "...";
+        try {
+          const r = await fetch("/api/workers/probe", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ url: w.url, name: w.name }),
+          });
+          const d = await r.json();
+          if (d.status) {
+            workersStatuses.set(w.url, d.status);
+            if (d.status.url) workersStatuses.set(d.status.url, d.status);
+          }
+        } catch {}
+        renderWorkersModal();
+        updateWorkersBadge();
+      });
+    });
+  }
+  const enabledCount = workersDraft.filter((w) => w.enabled).length;
+  const onlineCount = workersDraft.filter((w) => w.enabled && workersStatuses.get(w.url)?.online).length;
+  $("workersSummary").textContent = `${onlineCount}/${enabledCount} enabled online`;
+}
+
+async function loadWorkers(probe = true) {
+  try {
+    const res = await fetch(`/api/workers?probe=${probe ? "1" : "0"}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    workersDraft = Array.isArray(data.workers) ? data.workers : [];
+    workersLocalFallback = data.useLocalFallback !== false;
+    if (Array.isArray(data.statuses)) {
+      workersStatuses.clear();
+      for (const st of data.statuses) workersStatuses.set(st.url, st);
+    }
+    updateWorkersBadge();
+    if ($("workersModal").open) renderWorkersModal();
+  } catch {}
+}
+
+$("btnWorkers").addEventListener("click", async () => {
+  $("workersModal").showModal();
+  renderWorkersModal();
+  await loadWorkers(true);
+});
+$("btnCloseWorkers").addEventListener("click", () => $("workersModal").close());
+$("btnProbeWorkers").addEventListener("click", async () => {
+  $("workersSummary").textContent = "Checking hosts...";
+  const checks = workersDraft.map(async (w) => {
+    try {
+      const r = await fetch("/api/workers/probe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: w.url, name: w.name }),
+      });
+      const d = await r.json();
+      if (d.status) {
+        workersStatuses.set(w.url, d.status);
+        if (d.status.url) workersStatuses.set(d.status.url, d.status);
+      }
+    } catch {}
+  });
+  await Promise.all(checks);
+  renderWorkersModal();
+  updateWorkersBadge();
+});
+$("btnAddWorker").addEventListener("click", async () => {
+  const url = $("newWorkerUrl").value.trim();
+  const name = $("newWorkerName").value.trim() || `Laptop ${workersDraft.length + 1}`;
+  if (!url) { toast("Enter host:port (e.g. 192.168.5.101:8368)"); return; }
+  const norm = /^https?:\/\//i.test(url) ? url.replace(/\/+$/, "") : `http://${url.replace(/\/+$/, "")}`;
+  workersDraft.push({ id: "", name, url: norm, enabled: true });
+  $("newWorkerName").value = "";
+  $("newWorkerUrl").value = "";
+  renderWorkersModal();
+  try {
+    const r = await fetch("/api/workers/probe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: norm, name }),
+    });
+    const d = await r.json();
+    if (d.status) workersStatuses.set(norm, d.status);
+  } catch {}
+  renderWorkersModal();
+  updateWorkersBadge();
+});
+$("chkLocalFallback").addEventListener("change", (e) => {
+  workersLocalFallback = e.target.checked;
+});
+$("btnSaveWorkers").addEventListener("click", async () => {
+  const res = await fetch("/api/workers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ workers: workersDraft, useLocalFallback: workersLocalFallback }),
+  });
+  const data = await res.json();
+  if (!res.ok) { toast(data.error || "Failed to save workers"); return; }
+  workersDraft = data.workers || [];
+  workersLocalFallback = data.useLocalFallback !== false;
+  workersStatuses.clear();
+  for (const st of data.statuses || []) workersStatuses.set(st.url, st);
+  renderWorkersModal();
+  updateWorkersBadge();
+  toast(`Saved ${workersDraft.length} worker(s)`);
+});
+
 fetchStories();
+loadWorkers(true);
 connectStream();
 </script>
 </body>

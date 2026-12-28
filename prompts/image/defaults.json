@@ -14,11 +14,11 @@
     "duration_sec": 4
   },
   "durationRules": {
-    "shorts": "YouTube Shorts limit: Keep total duration strictly UNDER 175 seconds (< 3 minutes). Use crisp 5-8s narration lines.",
-    "landscape": "Use comfortable 6-10s narration lines."
+    "shorts": "YouTube Shorts limit: Keep total video duration strictly UNDER 175 seconds (< 3 minutes). For 15-25 interactive scenes, keep each scene crisp at 5-9s (14-22 words, 1-2 warm sentences) so visuals switch often.",
+    "landscape": "Keep total video duration natural and engaging with 6-10s per scene (18-28 words, 2 vivid sentences) across 15-25 interactive scenes."
   },
   "castRules": {
-    "withCast": "Use ONLY this story-matched cast (animals: max 1 per scene; friends: 1-4 together in a scene): {{castSummary}}.",
-    "empty": "Invent 1 original storybook character or scenic element so it stays consistent."
+    "withCast": "Use this story cast (max 1 character id per scene in \"characters\"; omit on scenic-only shots): {{castSummary}}.",
+    "empty": "Design 2-4 original storybook characters suited to the story with concise concrete SD-friendly visual descriptions, distinct voice presets, and consistent appearances across scenes."
   }
 }

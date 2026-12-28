@@ -11,6 +11,7 @@ import {
   type CharacterFraming,
   type CharacterGroup,
 } from "./prompts.ts";
+import { normalizeWorkerUrl, probeAllWorkers, probeWorker, type SdWorkerConfig } from "./workers.ts";
 
 const PORT = Number(process.env.PM_PORT ?? 3456);
 const HOST = process.env.PM_HOST ?? "0.0.0.0";
@@ -99,7 +100,9 @@ function loadCastMap(storyCastPath?: string | null): Record<string, CastMember> 
     }
     return raw as Record<string, CastMember>;
   };
-  return { ...readCast(DEFAULT_CAST_PATH), ...readCast(storyCastPath) };
+  const storyCast = readCast(storyCastPath);
+  if (Object.keys(storyCast).length > 0) return storyCast;
+  return readCast(DEFAULT_CAST_PATH);
 }
 
 function dirSize(dir: string): number {
@@ -651,7 +654,7 @@ function launchRenderJob(slug: string, body: {
   if (body.mergeOnly) args.push("--merge-only");
   if (body.prompt && body.prompt.trim()) args.push("--prompt", body.prompt.trim());
   if (body.resolution) args.push("--resolution", body.resolution);
-  if (body.scenes && body.scenes >= 2) args.push("--scenes", String(Math.min(30, body.scenes)));
+  if (body.scenes && Number.isFinite(body.scenes)) args.push("--scenes", String(Math.max(10, Math.min(30, Math.round(body.scenes)))));
   if (body.candidates && body.candidates >= 1) args.push("--candidates", String(Math.min(4, Math.max(1, body.candidates))));
   if (body.candidatesOnly) args.push("--candidates-only");
   if (body.regenImages) args.push("--regen-images");
@@ -813,6 +816,76 @@ const server = Bun.serve({
       return Response.json({ characters: Object.values(loadCastMap()) });
     }
 
+    // Remote SD workers API (list + live health probe)
+    if (req.method === "GET" && path === "/api/workers") {
+      const cfg = readJson<{ image?: { workers?: SdWorkerConfig[]; useLocalFallback?: boolean } }>(CONFIG_PATH) ?? {};
+      const workers = Array.isArray(cfg.image?.workers) ? cfg.image!.workers : [];
+      const useLocalFallback = cfg.image?.useLocalFallback !== false;
+      const shouldProbe = url.searchParams.get("probe") !== "0";
+      const statuses = shouldProbe && workers.length > 0 ? await probeAllWorkers(workers, 2500) : [];
+      return Response.json({
+        workers,
+        useLocalFallback,
+        statuses,
+      });
+    }
+
+    if (req.method === "POST" && path === "/api/workers/probe") {
+      const body = (await req.json().catch(() => ({}))) as { url?: string; name?: string };
+      if (body.url?.trim()) {
+        const st = await probeWorker({ id: "probe", name: body.name?.trim() || "Worker", url: body.url.trim(), enabled: true }, 2500);
+        return Response.json({ status: st });
+      }
+      const cfg = readJson<{ image?: { workers?: SdWorkerConfig[] } }>(CONFIG_PATH) ?? {};
+      const workers = Array.isArray(cfg.image?.workers) ? cfg.image!.workers : [];
+      const statuses = await probeAllWorkers(workers, 2500);
+      return Response.json({ statuses });
+    }
+
+    if (req.method === "POST" && path === "/api/workers") {
+      const body = (await req.json().catch(() => ({}))) as {
+        workers?: Array<{ id?: string; name?: string; url?: string; enabled?: boolean }>;
+        useLocalFallback?: boolean;
+      };
+      if (!Array.isArray(body.workers)) {
+        return Response.json({ error: "workers array is required" }, { status: 400 });
+      }
+      const cleaned: SdWorkerConfig[] = [];
+      const seenIds = new Set<string>();
+      for (let i = 0; i < body.workers.length; i++) {
+        const raw = body.workers[i]!;
+        let normUrl: string;
+        try {
+          normUrl = normalizeWorkerUrl(String(raw.url ?? ""));
+        } catch (err) {
+          return Response.json({ error: `Invalid URL at row ${i + 1}: ${err instanceof Error ? err.message : String(err)}` }, { status: 400 });
+        }
+        if (!normUrl) continue;
+        const name = String(raw.name ?? "").trim() || `Worker ${i + 1}`;
+        let id = String(raw.id ?? "").trim().toLowerCase().replace(/[^a-z0-9-_]+/g, "-") || name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || `worker-${i + 1}`;
+        while (seenIds.has(id)) id = `${id}-${i + 1}`;
+        seenIds.add(id);
+        cleaned.push({ id, name, url: normUrl, enabled: raw.enabled !== false });
+      }
+
+      const cfg = readJson<Record<string, unknown>>(CONFIG_PATH) ?? {};
+      const imageCfg = (cfg.image && typeof cfg.image === "object" ? cfg.image : {}) as Record<string, unknown>;
+      imageCfg.workers = cleaned;
+      if (typeof body.useLocalFallback === "boolean") {
+        imageCfg.useLocalFallback = body.useLocalFallback;
+      }
+      cfg.image = imageCfg;
+      writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2) + "\n");
+
+      const statuses = cleaned.length > 0 ? await probeAllWorkers(cleaned, 2500) : [];
+      return Response.json({
+        ok: true,
+        workers: cleaned,
+        useLocalFallback: imageCfg.useLocalFallback !== false,
+        statuses,
+      });
+    }
+
     if (req.method === "POST" && path === "/api/characters") {
       const body = (await req.json().catch(() => ({}))) as Partial<CastMember>;
       const id = slugify(body.id || body.name || "").replace(/-/g, "_");
@@ -889,11 +962,12 @@ const server = Bun.serve({
         group: "animals" as CharacterGroup,
         idea: "Follows {name} along a quiet sunlit forest trail.",
       };
-      const selected = selectCastForStory(castMap, body.prompt?.trim() || seed.idea, (body.theme ?? seed.theme).trim(), {
-        group: reqGroup ?? seed.group,
+      const hasCustomPrompt = Boolean(body.prompt?.trim());
+      const selected = selectCastForStory(castMap, hasCustomPrompt ? body.prompt!.trim() : seed.idea, (body.theme ?? seed.theme).trim(), {
+        group: reqGroup ?? (hasCustomPrompt ? undefined : seed.group),
       });
       const pickedChar = explicitChar ?? selected.members[0] ?? allCast[Math.floor(Math.random() * allCast.length)];
-      const charName = pickedChar ? `${pickedChar.name} the ${pickedChar.species ?? "storybook friend"}` : "a cozy little fox kit";
+      const charName = pickedChar ? `${pickedChar.name} the ${pickedChar.species ?? "storybook friend"}` : "the main storybook friend";
       const idea = body.prompt?.trim() || seed.idea.replace("{name}", charName);
       const title = body.prompt?.trim()
         ? body.prompt.trim().split(/[.!?]/)[0]!.slice(0, 48).trim() || seed.title
@@ -901,7 +975,7 @@ const server = Bun.serve({
       const slug = `${nextStoryNumber()}-${slugify(title)}`;
       const resolution = body.resolution === "1920x1080" ? "1920x1080" : "1080x1920";
       const theme = (body.theme ?? seed.theme).trim() || "peaceful";
-      const scenes = Number(body.scenes) >= 2 ? Math.min(30, Number(body.scenes)) : 6;
+      const scenes = Number(body.scenes) >= 10 ? Math.min(30, Math.round(Number(body.scenes))) : 16;
       const candidates = Number(body.candidates) >= 1 ? Math.min(4, Number(body.candidates)) : 1;
 
       createStoryScaffold({
@@ -1171,11 +1245,19 @@ const server = Bun.serve({
         const negParts: string[] = [];
         if (imgPrompts.negativePrompt) negParts.push(imgPrompts.negativePrompt);
 
+        const sceneVisual = formatVisualPromptForSd(scene.visual_prompt);
+        if (sceneVisual) promptParts.push(sceneVisual);
+        const sceneLower = sceneVisual.toLowerCase();
+        const hasExplicitView =
+          /\b(from behind|back view|rear view|bird'?s?-?eye|top[- ]?down|overhead|side profile|side view|over[- ]?the[- ]?shoulder|over[- ]?shoulder)\b/i.test(
+            sceneVisual,
+          );
+
         if (members.length > 0) {
           const primary = members[0]!;
           const isMulti = members.length > 1;
           const isFaceHidden = primary.framing === "face_hidden" || (!primary.framing && primary.group === "animals");
-          if (!isMulti && isFaceHidden && scene.view !== "scenic") {
+          if (!isMulti && isFaceHidden && scene.view !== "scenic" && !hasExplicitView) {
             const cycle = imgPrompts.views.autoViewCycle;
             const viewKey: Exclude<CameraView, "scenic"> =
               scene.view && scene.view !== "scenic"
@@ -1183,22 +1265,29 @@ const server = Bun.serve({
                 : cycle[(Math.max(1, scene.id) - 1) % cycle.length]!;
             promptParts.push(imgPrompts.views.views[viewKey]);
           }
+          const pushMissingLock = (lockRaw: string) => {
+            for (const chunk of lockRaw.split(",").map((c) => c.trim()).filter(Boolean)) {
+              const words = chunk.toLowerCase().split(/\s+/).filter((w) => w.length > 2);
+              if (!(words.length > 0 && words.every((w) => sceneLower.includes(w)))) {
+                promptParts.push(chunk);
+              }
+            }
+          };
           if (isMulti) {
             for (const m of members) {
-              if (m.visual_lock?.trim()) promptParts.push(m.visual_lock.trim());
+              if (m.visual_lock?.trim()) pushMissingLock(m.visual_lock.trim());
               if (m.negative_prompt?.trim()) negParts.push(m.negative_prompt.trim());
             }
-          } else if (isFaceHidden && scene.view !== "scenic" && attrs?.outfit?.trim()) {
-            promptParts.push(attrs.outfit.trim());
           } else if (primary.visual_lock?.trim() && !(isFaceHidden && scene.view === "scenic")) {
-            promptParts.push(primary.visual_lock.trim());
+            pushMissingLock(primary.visual_lock.trim());
+          } else if (isFaceHidden && scene.view !== "scenic" && attrs?.outfit?.trim()) {
+            pushMissingLock(attrs.outfit.trim());
           }
           if (!isMulti && primary.negative_prompt?.trim()) negParts.push(primary.negative_prompt.trim());
           if (!isMulti && isFaceHidden && scene.view !== "scenic" && imgPrompts.views.faceHiddenNegative) {
             negParts.push(imgPrompts.views.faceHiddenNegative);
           }
         }
-        promptParts.push(formatVisualPromptForSd(scene.visual_prompt));
         if (attrs?.palette?.trim()) promptParts.push(attrs.palette.replace(/_/g, " ").trim());
         if (attrs?.setting?.trim() && scene.view === "scenic" && members.length === 0) {
           promptParts.push(attrs.setting.replace(/_/g, " ").trim());

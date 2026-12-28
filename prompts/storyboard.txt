@@ -1,23 +1,28 @@
-Return ONLY valid JSON matching the provided schema for a {{resolution}} 30fps original kids storybook video storyboard.
+Return ONLY valid JSON matching the schema for a {{resolution}} 30fps kids storybook video.
 
-Theme: {{theme}}. Create {{targetScenes}} clear scenes with a wholesome story arc (hook, gentle problem, playful tries, warm moral ending).
+Theme: {{theme}}. Write {{targetScenes}} cohesive, interactive scenes telling ONE complete story with a clear motive and warm moral.
+
+Arc:
+- Start (1-2): Vivid hook + lead character.
+- Motive (3-4): Clear goal (help a friend, return something lost, keep a promise) + gentle obstacle.
+- Middle: Tries, setbacks, helper/clue, plus 2-3 natural kid prompts ("Can you spot it?", "Let's count: one, two, three!").
+- End (last 2): Resolve motive + one natural moral takeaway.
 
 {{durationRule}}
-
-ALWAYS fill the top-level "attributes" object with SHORT phrases (3-7 words each) that lock consistency across ALL scenes: "art_style" (e.g. cozy storybook watercolor, soft daylight), "palette" (3 colors max, plain spaces — never underscores), "setting" (main world), and "outfit" (EXACT visual look of the lead character or group).
+- 1-2 warm crisp sentences per scene (12-18 words). Alternate "speaker" between "narrator_f"/"narrator_m" and cast ids.
+- Avoid elongated consonant spellings like "hmmmm", "shhh", "mmm", "brrr", "zzz" (write "hmm", "hum", "hush", "aw", "burr" instead so TTS speaks naturally).
+- Optional "sfx": ./assets/sfx/{page_flip,chime,pop,whoosh,sparkle,magic,jingle}.wav. Vary "motion" across neighbors.
+- Fill "attributes" concisely (3-6 words): "art_style", "palette" (3 colors, no underscores), "setting".
 
 {{castRule}}
 
-Visual framing rule:
-- For animal characters, keep max 1 character per scene and set "view" to "back", "top", "side_hoodie", or "over_shoulder" so face details stay hidden.
-- For friends (2 boys and 2 girls), a single scene may include 1 to 4 friends together in "characters"; set "view" to "scenic" so their full storybook appearance and outfits show clearly.
-- For weather or fruit characters (cloud, sun, thunder cloud, water drops, banana, orange, apple), set "view" to "scenic" so they render naturally without hoodies.
-- Use "scenic" (no characters) for environment-only shots.
+Framing & Concrete Visuals (CRITICAL for SD 1.5 image quality):
+- MAX 1 id in "characters" per scene for vertical 9:16 (omit "characters" on environment-only scenic shots).
+- Always use CONCRETE, literal visual nouns that an image model knows clearly (e.g. "yellow banana", "red apple", "calico kitten", "brown bear cub", "girl in green dress", "fluffy white cloud"). NEVER replace nouns with vague euphemisms like "curved golden fruit".
+- Never put character proper names (like "Banny" or "Maple") inside visual_prompt; describe what the viewer literally sees.
+- Animals: prefer face-hidden framing ("back"|"top"|"side_hoodie"|"over_shoulder") with no hoodie/cloak words needed. Objects, fruits, weather, friends, landscapes: use view="scenic".
+- visual_prompt: STRICTLY 2 short lines (<=24 words total), NO underscores, positive visual words only ("crisp", "bright", "clear"):
+  - Line 1: shot distance + view + exact subject + position + action/direction matching the narration literally.
+  - Line 2: lighting, key props, colors, setting, time of day.
 
-Two-line visual_prompt rule (STRICT):
-Write EVERY scene's "visual_prompt" as EXACTLY 2 short, rich sentences separated by a newline (24-38 words total, natural English spaces, NO underscores):
-- Line 1 (Subject, angle & action): exact subject(s), camera angle/framing, and what is happening.
-- Line 2 (Setting, props & lighting): detailed environment, foreground/background props, colors, time of day, and light direction.
-Keep each friend's outfit consistent with their cast description (do not swap clothes between scenes).
-
-Story idea: {{storyPrompt}}
+Story: {{storyPrompt}}
